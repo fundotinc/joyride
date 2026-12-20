@@ -75,7 +75,7 @@ class SkydiveForeground : android.app.Service() {
             gesture = SkydiveGesture(ax, screen, controls!!, timing.getJSONObject("input").getLong("skydiveHoldMs"))
             MainActivity.update(getString(R.string.connecting))
             StartWidget.refresh(this)
-            check(ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME))
+            if (intent.getBooleanExtra("home", true)) check(ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME))
             peer = SkydivePeer(this, task, projection, captureSize()).also { it.start() }
             main.postDelayed(deadline, handshake.toLong())
             main.postDelayed({ end(getString(R.string.pill_timeout), timedOut = true) },

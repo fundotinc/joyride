@@ -21,7 +21,7 @@ https://github.com/user-attachments/assets/b813320c-8d24-4f45-96f4-c1636f3f0c61
 
 On Samsung Galaxy, go to **Accessibility → Installed apps → Joyride Controls** and turn on the top switch.
 
-To launch from Quick Settings, open the **•••** menu, choose **Add to Quick Settings**, and confirm. Tap the Joyride tile to start a session. When it shows **Active**, tap it again to stop sharing.
+To launch from Quick Settings, open the **•••** menu, choose **Add to Quick Settings**, and confirm. Tap the Joyride tile to start a session. Joy starts on the app you were using instead of the home screen. When it shows **Active**, tap it again to stop sharing.
 
 To add a home screen widget, open the **•••** menu and choose [**Add Widget to Home**](docs/widget.png). Tap Joy in the widget to start a session. The widget stays empty until the session ends and Joy returns.
 

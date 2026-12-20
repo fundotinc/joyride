@@ -66,6 +66,8 @@ class MainActivity : ComponentActivity() {
     private var widgetStart = false
     private var offerWidget = false
     private var pendingStart = false
+    // A tile or widget start returns to the app underneath instead of the home screen.
+    private var quickStart = false
     private var popup: PopupMenu? = null
     private var dialog: AlertDialog? = null
 
@@ -89,6 +91,7 @@ class MainActivity : ComponentActivity() {
         awaitingLogin = state?.getBoolean("awaitingLogin") ?: signing
         accessStep = state?.getString("accessStep")?.let(AccessStep::valueOf) ?: AccessStep.INTRO
         pendingStart = state?.getBoolean("pendingStart") == true
+        quickStart = state?.getBoolean("quickStart") == true
         controlsWait.deadline = state?.getLong("controlsDeadline") ?: 0L
         accessDenied = state?.getBoolean("accessDenied") == true
         widgetStart = state?.getBoolean("widgetStart") ?: isWidgetStart(intent)
@@ -112,6 +115,7 @@ class MainActivity : ComponentActivity() {
         out.putBoolean("accessDenied", accessDenied)
         out.putBoolean("widgetStart", widgetStart)
         out.putBoolean("pendingStart", pendingStart)
+        out.putBoolean("quickStart", quickStart)
         out.putLong("controlsDeadline", controlsWait.deadline)
     }
 
@@ -436,8 +440,9 @@ class MainActivity : ComponentActivity() {
         options.show()
     }
 
-    private fun startVoice() {
+    private fun startVoice(quick: Boolean = false) {
         if (page != Page.HOME || accessDenied || signing || live || pendingStart) return
+        quickStart = quick
         offerWidget = false
         message = ""
         if (!login.signedIn) return show(Page.SIGN_IN)
@@ -479,9 +484,13 @@ class MainActivity : ComponentActivity() {
         pendingStart = false
         if (result == RESULT_OK && data != null && login.signedIn && !live) {
             if (!connected) message = getString(R.string.controls_timeout)
-            else startForegroundService(Intent(this, SkydiveForeground::class.java)
-                .putExtra("projection", data).putExtra("task", ""))
+            else {
+                startForegroundService(Intent(this, SkydiveForeground::class.java)
+                    .putExtra("projection", data).putExtra("task", "").putExtra("home", !quickStart))
+                if (quickStart) moveTaskToBack(true)
+            }
         }
+        quickStart = false
         refresh()
     }
 
@@ -502,7 +511,7 @@ class MainActivity : ComponentActivity() {
             widgetStart = false
             if (page == Page.HOME && !live && !pendingStart) {
                 dialog?.dismiss()
-                startVoice()
+                startVoice(quick = true)
             }
         }
     }
