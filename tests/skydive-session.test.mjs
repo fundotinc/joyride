@@ -47,6 +47,32 @@ test('live mic starts only on the matching session, without a synthetic text tur
   assert.throws(() => typedSession({voice:true,instruction:'fake'}),/empty/);
 });
 
+test('voice receipts during typed steering never satisfy or abort the outstanding text request', async () => {
+  for (const voice of [true, false]) {
+    const sent = [];
+    let activations = 0;
+    const client = typedSession({voice, instruction:voice ? undefined : instruction,
+      send:e => sent.push(e), ready:() => activations++, redirect() {}});
+    const receive = e => client.receive(JSON.stringify(e));
+    const receipt = {type:'input.accepted',delivery:'inference_transport'};
+    client.answer({session,transport});
+    await receive(created);
+    if (!voice) {
+      await receive({...receipt,client_event_id:sent[0].event_id});
+      client.enableVoice();
+    }
+    const delivery = client.append('Make it 20 minutes');
+    const request = sent.at(-1);
+    await receive(receipt);
+    await receive({...receipt,client_event_id:'speech'});
+    await assert.rejects(client.append('again'), /pending/);
+    await receive({...receipt,client_event_id:request.event_id,submission_id:request.submission_id});
+    await delivery;
+    assert.equal(activations, 1);
+    client.stop();
+  }
+});
+
 test('a startup error reports only known categories and cannot activate a session', async () => {
   const {client, receive, sent, calls} = setup();
   client.answer({session, transport});

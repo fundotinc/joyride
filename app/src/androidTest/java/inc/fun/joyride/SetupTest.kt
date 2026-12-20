@@ -23,6 +23,7 @@ import android.widget.ListView
 import android.widget.TextView
 import android.widget.VideoView
 import androidx.test.core.app.ActivityScenario
+import androidx.lifecycle.ViewModelProvider
 import androidx.test.platform.app.InstrumentationRegistry
 import inc.`fun`.joyride.art.HomeView
 import inc.`fun`.joyride.art.GalaxyGuideView
@@ -95,7 +96,7 @@ class SetupTest {
             val welcome = WelcomeView(context, false) {}
             val signIn = SetupView(context, false, {}, {}, {}).apply { show("ChatGPT", "", "Sign in with ChatGPT") }
             val access = SetupView(context, true, {}, {}, {}).apply { show("Apps", "", "Enable app access", true) }
-            val home = HomeView(context, {}, {}, {})
+            val home = HomeView(context, {}, {}, {}, {})
             val next = welcome.footer("Next")
             assertEquals(height - context.dp(24), next.bottom)
             assertEquals(next, signIn.footer("Sign in with ChatGPT"))
@@ -159,7 +160,7 @@ class SetupTest {
             val host = object : ContextWrapper(context) {
                 override fun startActivity(intent: Intent) { opened = intent }
             }
-            val credit = HomeView(host, {}, {}, {}).descendants().filterIsInstance<TextView>()
+            val credit = HomeView(host, {}, {}, {}, {}).descendants().filterIsInstance<TextView>()
                 .single { it.text.toString() == "An experiment by fun.inc\nNot affiliated with OpenAI" }
             val text = credit.text as Spanned
             val link = credit.urls.single()
@@ -191,7 +192,7 @@ class SetupTest {
                 assertTrue(a.button("Sign in with ChatGPT").isShown)
             }
             scenario.awaitText("I'm powered by ChatGPT")
-            scenario.awaitText("While in use, Joyride shares microphone and screen input with ChatGPT.")
+            scenario.awaitText("Joyride shares your screen with ChatGPT. Voice sessions also share your microphone.")
             scenario.awaitText("Sign in with ChatGPT")
             scenario.onActivity { a ->
                 val signIn = a.controls().filterIsInstance<SetupView>().single()
@@ -219,8 +220,8 @@ class SetupTest {
                 assertTrue(context.getString(R.string.switch_account) in texts)
                 assertTrue("Join our Discord" in texts)
                 assertFalse("Back to home" in texts)
-                assertTrue(home.descendants().none { it is Button && it.text == "Start" && it.parent is View &&
-                    (it.parent as View).visibility == View.VISIBLE })
+                val starts = setOf("Start", context.getString(R.string.type_request))
+                assertTrue(activity.controls().none { it is Button && it.text.toString() in starts })
             }
             checkHome()
             scenario.recreate()
@@ -244,7 +245,7 @@ class SetupTest {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             scenario.onActivity { a ->
                 assertTrue(setup.getBoolean("finished", false))
-                assertEquals(1, a.controls().filterIsInstance<Button>().count())
+                assertTrue(a.button("Type a request").isEnabled)
                 assertTrue(a.controls().none { it is EditText })
                 val start = a.button("Start")
                 assertEquals("Start Joyride with voice", start.contentDescription)
@@ -253,6 +254,43 @@ class SetupTest {
                 assertTrue(a.button("Enable app access").isEnabled)
                 a.button("Skip for now").performClick()
                 assertTrue(a.button("Start").isEnabled)
+            }
+        }
+    }
+
+    @Test fun typedRequestSurvivesRotationAndAccessSetupWithoutFallingBackToVoice() = withSetup(true, true, true) {
+        assumeFalse(SkydiveWindows.instance != null)
+        val task = "Open Clock\nSet a timer for 12 minutes"
+        fun dialogViews() = WindowInspector.getGlobalWindowViews().asSequence()
+            .flatMap { it.descendants() }.filter { it.isShown }
+        fun editor() = dialogViews().filterIsInstance<EditText>().single()
+        fun submit() = dialogViews().filterIsInstance<Button>().single { it.text == "Start task" }
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { it.button("Type a request").performClick() }
+            scenario.onActivity {
+                assertFalse(submit().isEnabled)
+                editor().setText("  \n ")
+                assertFalse(submit().isEnabled)
+                editor().setText("a".repeat(8193))
+                assertFalse(submit().isEnabled)
+                editor().setText(task)
+                assertTrue(submit().isEnabled)
+            }
+            scenario.recreate()
+            scenario.onActivity {
+                assertEquals(task, editor().text.toString())
+                submit().performClick()
+            }
+            scenario.awaitText("Enable app access")
+            scenario.recreate()
+            scenario.onActivity { a ->
+                val state = ViewModelProvider(a)[SessionStart::class.java]
+                assertEquals(task, state.pending)
+                assertNull(state.draft)
+                a.button("Skip for now").performClick()
+                assertNull(state.pending)
+                a.button("Start").performClick()
+                assertEquals("", state.pending)
             }
         }
     }

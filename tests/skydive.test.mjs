@@ -194,6 +194,29 @@ test('a live stop retires an in-flight picture and cancels any uncommitted previ
   assert.deepEqual(calls.map(c => c.op),['skydive_open','skydive_frame','skydive_frame','skydive_frame','skydive_stop']);
 });
 
+test('typing a follow-up retires both the last picture and a capture already in flight', async () => {
+  const pending = Promise.withResolvers();
+  let reads = 0;
+  const {stream,calls} = await live({
+    skydive_open:() => ({app:'phone',stream_id:'typed',foreground:true,multi_turn:true}),
+    skydive_frame:() => ++reads === 2 ? pending.promise : video(reads),
+  });
+  await stream.next({video:true});
+  const late = stream.next({video:true});
+  stream.redirect({forgetPictures:true});
+  pending.resolve(video(2));
+  assert.deepEqual(await late, {unchanged:true});
+  const stale = await stream.receive(commands(0,ready('old',press),ready('late',press,2)));
+  assert.deepEqual(stale.results.map(r => r.status), ['skipped','skipped']);
+  await stream.next({video:true});
+  assert.equal(calls.at(-1).params.key_frame, true);
+  const fresh = await stream.receive(commands(1,ready('fresh',press,3),ready('stop',stopTurn,3)));
+  assert.deepEqual(fresh.results.map(r => r.status), ['succeeded','succeeded']);
+  assert.equal(calls.filter(c => c.op === 'press_key').length, 1);
+  assert.equal(calls.some(c => c.op === 'skydive_stop'), false);
+  await stream.stop();
+});
+
 test('stopping during a gesture suppresses the rest of its batch without replay', async () => {
   const done = Promise.withResolvers();
   const {stream,calls} = await live({press_key:() => done.promise});

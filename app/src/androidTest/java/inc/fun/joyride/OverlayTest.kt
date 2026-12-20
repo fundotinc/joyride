@@ -1,18 +1,27 @@
 package inc.`fun`.joyride.skydive
 
 import android.animation.ValueAnimator
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.view.WindowInsets
+import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
+import android.widget.Button
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.TextView
+import androidx.core.view.children
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import inc.`fun`.joyride.MainActivity
+import inc.`fun`.joyride.R
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -21,6 +30,181 @@ import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 
 class OverlayTest {
+    @Test fun composerKeepsDraftRestoresFocusAndSendsOncePerReceipt() {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            val driver = InstrumentationRegistry.getInstrumentation()
+            val sent = mutableListOf<String>()
+            var editing = false
+            var voice = false
+            lateinit var bar: SkydiveComposer
+            lateinit var field: EditText
+            lateinit var appWindow: View
+            fun awaitFocus(open: Boolean) {
+                repeat(100) {
+                    var ready = false
+                    driver.runOnMainSync {
+                        ready = editing == open && bar.hasWindowFocus() == open && appWindow.hasWindowFocus() != open &&
+                            field.isShown == open && bar.width > 0
+                    }
+                    if (ready) return
+                    Thread.sleep(40)
+                }
+                fail("Composer did not transfer focus (open=$open)")
+            }
+            fun awaitKeyboard() {
+                if (bar.resources.configuration.keyboard != Configuration.KEYBOARD_NOKEYS) return
+                repeat(100) {
+                    var shown = false
+                    driver.runOnMainSync {
+                        shown = field.rootWindowInsets?.isVisible(WindowInsets.Type.ime()) == true
+                    }
+                    if (shown) return
+                    Thread.sleep(80)
+                }
+                fail("Composer took focus without showing the on-screen keyboard")
+            }
+            scenario.onActivity { activity ->
+                appWindow = activity.window.decorView
+                val ax = SkydiveWindows.instance
+                bar = SkydiveComposer(ax ?: activity, false, { editing = it }, { sent += it }, { voice = it },
+                    if (ax == null) WindowManager.LayoutParams.TYPE_APPLICATION_PANEL
+                    else WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY)
+                field = bar.children.filterIsInstance<EditText>().single()
+                bar.show()
+            }
+            try {
+                awaitFocus(false)
+                driver.runOnMainSync {
+                    assertTrue(bar.width < 100 * bar.resources.displayMetrics.density)
+                    assertProtectsTouches(bar)
+                    fun touch(action: Int, x: Float, y: Float) {
+                        val e = MotionEvent.obtain(0, 0, action, x, y, 0)
+                        bar.dispatchTouchEvent(e)
+                        e.recycle()
+                    }
+                    val params = bar.layoutParams as WindowManager.LayoutParams
+                    if (android.os.Build.VERSION.SDK_INT >= 34) assertFalse(params.canPlayMoveAnimation())
+                    val initialY = params.y
+                    touch(MotionEvent.ACTION_DOWN, 32f, 32f)
+                    touch(MotionEvent.ACTION_MOVE, 32f, 162f)
+                    touch(MotionEvent.ACTION_UP, 32f, 162f)
+                    assertFalse(editing)
+                    assertTrue(params.y > initialY)
+                    bar.reserveTop(220)
+                    touch(MotionEvent.ACTION_DOWN, 32f, 32f)
+                    touch(MotionEvent.ACTION_UP, 32f, 32f)
+                    assertTrue(params.y >= 220)
+                    assertTrue(editing)
+                    // The underlying app's keyboard may disappear before we receive focus.
+                    assertFalse(bar.hasWindowFocus())
+                    for (visible in listOf(true, false)) {
+                        bar.onApplyWindowInsets(WindowInsets.Builder()
+                            .setVisible(WindowInsets.Type.ime(), visible).build())
+                    }
+                }
+                awaitFocus(true)
+                awaitKeyboard()
+                driver.runOnMainSync {
+                    assertTrue(field.hasFocus())
+                    assertTrue(field.width > 0)
+                    assertTrue((bar.layoutParams as WindowManager.LayoutParams).flags and
+                        WindowManager.LayoutParams.FLAG_SECURE != 0)
+                    field.setText("  ")
+                    field.onEditorAction(EditorInfo.IME_ACTION_SEND)
+                    assertTrue(sent.isEmpty())
+                    field.setText("a".repeat(MAX_TASK_LENGTH + 1))
+                    assertEquals(MAX_TASK_LENGTH + 1, field.length())
+                    field.onEditorAction(EditorInfo.IME_ACTION_SEND)
+                    assertTrue(sent.isEmpty())
+                    field.setText("  Find the next train  ")
+                    val outside = MotionEvent.obtain(0, 0, MotionEvent.ACTION_OUTSIDE, 0f, 0f, 0)
+                    bar.dispatchTouchEvent(outside)
+                    outside.recycle()
+                }
+                awaitFocus(false)
+                driver.runOnMainSync { bar.performClick() }
+                awaitFocus(true)
+                driver.runOnMainSync {
+                    assertEquals("Find the next train", field.text.toString().trim())
+                    field.onEditorAction(EditorInfo.IME_ACTION_SEND)
+                    field.onEditorAction(EditorInfo.IME_ACTION_SEND)
+                    assertFalse(voice)
+                    assertEquals(listOf("Find the next train"), sent)
+                }
+                awaitFocus(false)
+                driver.runOnMainSync { bar.performClick() }
+                awaitFocus(true)
+                driver.runOnMainSync {
+                    assertTrue(field.text.isEmpty())
+                    field.setText("Tomorrow")
+                    val send = bar.children.single { it.contentDescription == bar.context.getString(R.string.send_request) }
+                    assertFalse(send.isEnabled)
+                    bar.accepted()
+                    assertTrue(send.isEnabled)
+                    send.performClick()
+                    assertEquals(listOf("Find the next train", "Tomorrow"), sent)
+                }
+                awaitFocus(false)
+                driver.runOnMainSync { bar.accepted(); bar.performClick() }
+                awaitFocus(true)
+                driver.runOnMainSync {
+                    bar.children.single { it.contentDescription == bar.context.getString(R.string.mic_off) }.performClick()
+                    assertTrue(voice)
+                }
+                awaitFocus(false)
+            } finally { driver.runOnMainSync { bar.close() } }
+        }
+    }
+
+    private fun assertProtectsTouches(view: View) {
+        val at = IntArray(2)
+        view.getLocationOnScreen(at)
+        val x = at[0].toFloat()
+        val y = at[1].toFloat()
+        assertTrue(view.coversTouch(x, y))
+        assertTrue(view.coversTouch(x + view.width - 1, y + view.height - 1))
+        assertFalse(view.coversTouch(x + view.width, y))
+        assertFalse(view.coversTouch(x, y + view.height))
+    }
+
+    @Test fun warningOnlyBlocksAutomatedTouchesInItsVisibleBounds() {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var warning: View
+            val laidOut = CountDownLatch(1)
+            scenario.onActivity { activity ->
+                warning = thermalWarning(activity) { fail("Unexpected tap") }
+                warning.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> laidOut.countDown() }
+                activity.addContentView(warning, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+            }
+            assertTrue(laidOut.await(5, TimeUnit.SECONDS))
+            scenario.onActivity {
+                assertProtectsTouches(warning)
+                warning.visibility = View.INVISIBLE
+                assertFalse(warning.coversTouch(0f, 0f))
+            }
+        }
+    }
+
+    @Test fun thermalBannerFitsNarrowScreensAndEndsOnlyOnTap() {
+        val driver = InstrumentationRegistry.getInstrumentation()
+        driver.runOnMainSync {
+            var ended = false
+            val banner = thermalWarning(driver.targetContext) { ended = true }
+            val width = (320 * banner.resources.displayMetrics.density).toInt()
+            banner.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.AT_MOST),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+            banner.layout(0, 0, banner.measuredWidth, banner.measuredHeight)
+            val title = banner.getChildAt(0) as TextView
+            val end = banner.getChildAt(1) as Button
+            assertTrue(title.width > 0 && title.right <= end.left && end.right <= width)
+            assertEquals("Phone overheating", title.text)
+            assertEquals("End session", end.text)
+            assertFalse(ended)
+            end.performClick()
+            assertTrue(ended)
+        }
+    }
+
     @Test fun connectionBubblePrecedesTheFirstTargetAndChangesInPlace() {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             val shown = CountDownLatch(1)
@@ -143,6 +327,11 @@ class OverlayTest {
                 assertEquals(pointer.height / 3f, greeting.y + greeting.height / 2f, 1f)
                 assertTrue(greeting.left > cursor.x + cursor.width && greeting.right <= pointer.width)
                 assertTrue(greeting.top < cursor.y + cursor.height / 2 && greeting.bottom > cursor.y)
+                pointer.setRocking(false)
+                assertEquals(0f, cursor.rotation, 0f)
+                pointer.targetChanged(true)
+                assertEquals(0f, cursor.rotation, 0f)
+                pointer.setRocking(true)
                 val radius = (greeting.background as SkydiveBubble).cornerRadius
                 if (text.lineCount == 1) assertEquals(greeting.height / 2f, radius, .01f)
                 else assertTrue(radius < greeting.height / 2f)

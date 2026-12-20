@@ -33,6 +33,11 @@ class SkydiveForeground : android.app.Service() {
     private lateinit var ax: SkydiveWindows
     private lateinit var screen: Rect
     private var controls: SkydiveOverlays? = null
+    private lateinit var notification: Notification
+    private var hasMicService = false
+    private var composing = false
+    private var permissionRequest: String? = null
+    private val permissionTimeout = Runnable { permissionRequest?.let { voicePermission(it, false) } }
     private var gesture: SkydiveGesture? = null
     private var peer: SkydivePeer? = null
     private var target: SkydiveWindows.Target? = null
@@ -46,9 +51,74 @@ class SkydiveForeground : android.app.Service() {
     private var peak = 0
     @Volatile var generation = -1L
         private set
-    private val locked = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) = end("Screen locked")
+    private val power by lazy { getSystemService(PowerManager::class.java)!! }
+    private var saving = false
+    private var thermal = PowerManager.THERMAL_STATUS_NONE
+    private var watchingTemperature = false
+    private var idle = false
+    private var limits: SessionLimits? = null
+    private val settle = Runnable {
+        idle = true
+        updateLimits()
     }
+    private val temperature = PowerManager.OnThermalStatusChangedListener { status ->
+        thermal = status
+        updateLimits()
+    }
+    private val systemChanges = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            when (intent.action) {
+                Intent.ACTION_SCREEN_OFF -> end("Screen locked")
+                PowerManager.ACTION_POWER_SAVE_MODE_CHANGED -> {
+                    saving = power.isPowerSaveMode
+                    updateLimits()
+                }
+            }
+        }
+    }
+
+    private fun updateLimits() {
+        if (active !== this) return
+        val next = SessionLimits.forState(idle, saving, thermal)
+        if (next == limits) return
+        limits = next
+        peer?.limit(next)
+        try {
+            controls?.applyLimits(next) { end() }
+        } catch (e: RuntimeException) {
+            // A revoked accessibility token can prevent the critical warning from appearing.
+            Log.w("Joyride", "Cannot update session overlay", e)
+            end("Could not update Joyride controls")
+        }
+    }
+
+    fun interaction() {
+        if (active !== this) return
+        main.removeCallbacks(settle)
+        main.postDelayed(settle, SessionLimits.IDLE_MS)
+        if (idle) {
+            idle = false
+            updateLimits()
+        }
+    }
+
+    // A still display may stop emitting frames after a command consumes its picture.
+    // Ask for a real redraw. Never give an old capture a new timestamp.
+    private var redraws = 0
+    private val refreshPicture = object : Runnable {
+        override fun run() {
+            if (generation < 0 || redraws == 0) return
+            controls?.redraw()
+            if (--redraws > 0) main.postDelayed(this, 200)
+        }
+    }
+
+    fun expectPicture() {
+        if (generation < 0 || redraws > 0) return
+        redraws = 2
+        main.postDelayed(refreshPicture, 150)
+    }
+
     override fun onBind(intent: Intent?) = null
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == "stop") { end(); stopSelf(); return START_NOT_STICKY }
@@ -62,21 +132,29 @@ class SkydiveForeground : android.app.Service() {
         val manager = getSystemService(NotificationManager::class.java)!!
         manager.createNotificationChannel(NotificationChannel("session", getString(R.string.app_name), NotificationManager.IMPORTANCE_LOW))
         val stop = PendingIntent.getService(this, 0, Intent(this, javaClass).setAction("stop"), PendingIntent.FLAG_IMMUTABLE)
-        val note = Notification.Builder(this, "session").setSmallIcon(R.drawable.notification_cursor)
+        notification = Notification.Builder(this, "session").setSmallIcon(R.drawable.notification_cursor)
             .setContentTitle(getString(R.string.session_active)).setContentText("Tap to stop sharing and control")
             .setContentIntent(stop).setOngoing(true).build()
-        val audio = if (task.isEmpty()) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0
-        startForeground(1, note, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION or audio)
+        hasMicService = task.isEmpty()
+        startSharing(hasMicService)
         current.value = this
-        registerReceiver(locked, IntentFilter(Intent.ACTION_SCREEN_OFF), RECEIVER_NOT_EXPORTED)
+        registerReceiver(systemChanges, IntentFilter(Intent.ACTION_SCREEN_OFF).apply {
+            addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
+        }, RECEIVER_NOT_EXPORTED)
         try {
             screen = ax.getSystemService(WindowManager::class.java)!!.maximumWindowMetrics.bounds
             controls = SkydiveOverlays(ax, timing.getJSONObject("overlay").getLong("announcementMs"))
+            power.addThermalStatusListener(mainExecutor, temperature)
+            watchingTemperature = true
+            thermal = power.currentThermalStatus
+            saving = power.isPowerSaveMode
+            updateLimits()
+            if (active !== this) return START_NOT_STICKY
             gesture = SkydiveGesture(ax, screen, controls!!, timing.getJSONObject("input").getLong("skydiveHoldMs"))
             MainActivity.update(getString(R.string.connecting))
             StartWidget.refresh(this)
             check(ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME))
-            peer = SkydivePeer(this, task, projection, captureSize()).also { it.start() }
+            peer = SkydivePeer(this, task, projection, captureSize(), checkNotNull(limits)).also { it.start() }
             main.postDelayed(deadline, handshake.toLong())
             main.postDelayed({ end(getString(R.string.pill_timeout), timedOut = true) },
                 transport.getLong("skydiveCallMs"))
@@ -87,10 +165,72 @@ class SkydiveForeground : android.app.Service() {
     fun connected(voice: Boolean) {
         if (active !== this) return
         main.removeCallbacks(deadline)
-        controls?.connected(voice)
+        interaction()
+        try {
+            controls?.connected(voice, ::editing, { peer?.append(it) }, ::toggleMicrophone)
+        } catch (_: RuntimeException) { return end("Could not open Joyride controls") }
         MainActivity.update(getString(if (voice) R.string.listening else R.string.working))
         observe()
+        expectPicture()
         Log.i("Joyride", "Connected in ${SystemClock.elapsedRealtime()-start} ms")
+    }
+
+    private fun editing(open: Boolean) {
+        if (active !== this || composing == open) return
+        composing = open
+        if (open) observe() else resumeObservation()
+    }
+
+    private fun resumeObservation() {
+        observe()
+        // Focus can still belong to our window until Android finishes dismissing it.
+        main.postDelayed({ observe() }, 200)
+    }
+
+    internal fun accepted() {
+        if (active !== this) return
+        controls?.composer?.accepted()
+        expectPicture()
+    }
+
+    private fun startSharing(microphone: Boolean) {
+        val audio = if (microphone) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0
+        startForeground(1, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION or audio)
+    }
+
+    private fun toggleMicrophone(enabled: Boolean) {
+        if (active !== this || permissionRequest != null) return
+        if (!enabled || hasMicService) {
+            peer?.microphone(enabled)
+            return
+        }
+        // Android requires a visible activity to add a while-in-use microphone grant.
+        val token = java.util.UUID.randomUUID().toString()
+        permissionRequest = token
+        try {
+            ax.startActivity(Intent(ax, VoicePermission::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra("request", token))
+            main.postDelayed(permissionTimeout, 45_000)
+        } catch (_: RuntimeException) { voicePermission(token, false) }
+    }
+
+    internal fun requestingVoice(token: String) = active === this && permissionRequest == token
+
+    internal fun voicePermission(token: String, granted: Boolean) {
+        if (!requestingVoice(token)) return
+        main.removeCallbacks(permissionTimeout)
+        permissionRequest = null
+        if (granted && runCatching { startSharing(true) }.isSuccess) {
+            hasMicService = true
+            peer?.microphone(true)
+        } else Toast.makeText(this, R.string.mic_unavailable, Toast.LENGTH_SHORT).show()
+        resumeObservation()
+    }
+
+    internal fun microphoneChanged(enabled: Boolean) {
+        if (active !== this) return
+        controls?.composer?.microphone(enabled)
+        MainActivity.update(getString(if (enabled) R.string.listening else R.string.working))
     }
 
     private fun captureSize() = SkydiveVideo.captureSize(screen.width(), screen.height())
@@ -104,7 +244,8 @@ class SkydiveForeground : android.app.Service() {
         if (active !== this) return
         val bounds = ax.getSystemService(WindowManager::class.java)!!.maximumWindowMetrics.bounds
         val resized = bounds != screen
-        val next = runCatching { ax.target() }.getOrNull()
+        // Close the input gate synchronously, before WindowManager moves focus.
+        val next = if (composing || permissionRequest != null) null else runCatching { ax.target() }.getOrNull()
         if (!resized && target == next) return
         if (resized) {
             // The gesture mapper shares this Rect. Invalidate old coordinates even
@@ -117,12 +258,17 @@ class SkydiveForeground : android.app.Service() {
         controls?.targetChanged(next != null)
         target = next
         interruptInput()
+        // Gesture navigation and rotation need not emit a click or scroll event.
+        interaction()
     }
 
     fun interruptInput() {
         generation = if (target == null) -1L else ++serial
         gesture?.cancel()
         peer?.interrupt()
+        main.removeCallbacks(refreshPicture)
+        redraws = 0
+        expectPicture()
     }
 
     fun frame(epoch: Long, stamp: Long, width: Int, height: Int): Boolean {
@@ -135,6 +281,10 @@ class SkydiveForeground : android.app.Service() {
         }
         w = width
         h = height
+        if (redraws > 0) {
+            main.removeCallbacks(refreshPicture)
+            redraws = 0
+        }
         if (stamp - secondStart >= 1000) {
             secondStart = stamp
             inSecond = 0
@@ -153,6 +303,7 @@ class SkydiveForeground : android.app.Service() {
         observe()
         val window = target ?: return done(false)
         if (p.optLong("input_window", -1) != generation || w == 0) return done(false)
+        interaction()
         // Shortcuts and typing can start an action without moving the pointer.
         if (method == "press_key" || method == "type_text") controls?.dismissGreeting()
         try {
@@ -183,7 +334,8 @@ class SkydiveForeground : android.app.Service() {
         generation = -1
         main.removeCallbacksAndMessages(null)
         gesture?.cancel()
-        unregisterReceiver(locked)
+        unregisterReceiver(systemChanges)
+        if (watchingTemperature) power.removeThermalStatusListener(temperature)
         peer?.close()
         val pillShown = try {
             timedOut && reason != null && controls?.showEndPill(reason) == true

@@ -39,6 +39,116 @@ class LoopbackTest {
         }
     }
 
+    @Test fun typedRequestWaitsForReceiptWithoutAnAudioOrVideoDevice(): Unit = runBlocking {
+        val prompt = "Open Clock\nSet a timer for 12 minutes"
+        val sent = CompletableDeferred<String>()
+        val active = CompletableDeferred<Unit>()
+        val calls = SkydiveCalls(context, { sent.complete(it) }, { active.complete(Unit) },
+            { active.completeExceptionally(IllegalStateException("Session closed")) }) { _, _, _ -> fail("Unexpected input") }
+        try {
+            calls.post("start", JSONObject().put("id", "test").put("task", prompt))
+            calls.post("event", """{"type":"session.created","session":{"id":"test"}}""")
+            val request = JSONObject(withTimeout(5000) { sent.await() })
+            assertEquals("input.text.append", request.getString("type"))
+            assertEquals("typed", request.getString("source"))
+            assertEquals(prompt, request.getString("text"))
+            assertFalse(active.isCompleted)
+            calls.post("event", JSONObject().put("type", "input.accepted").put("delivery", "inference_transport")
+                .put("client_event_id", request.getString("event_id")).toString())
+            withTimeout(5000) { active.await() }
+        } finally {
+            calls.close()
+        }
+    }
+
+    @Test fun phoneFollowUpsSurviveTurnEndAndWaitForTheirOwnReceipt(): Unit = runBlocking {
+        for (initial in listOf("", "Open Clock")) {
+            val sent = Channel<String>(8)
+            val events = Channel<String>(8)
+            val calls = SkydiveCalls(context, { sent.trySend(it) }, { events.trySend("active") },
+                { events.trySend(it.name) }, { events.trySend("accepted") }) { _, _, _ -> fail("Unexpected input") }
+            fun event(json: String) = calls.post("event", json)
+            fun accept(request: JSONObject) = event(JSONObject().put("type", "input.accepted")
+                .put("delivery", "inference_transport").put("client_event_id", request.getString("event_id")).toString())
+            fun command(n: Int, type: String) = event("""{"type":"computer.commands","batch_seq":$n,"updates":[
+                {"op":"ready","command_id":"c$n","command":{"type":"computer.$type"}}]}""")
+            try {
+                withTimeout(20_000) {
+                    calls.post("start", JSONObject().put("id", "test").put("task", initial))
+                    event("""{"type":"session.created","session":{"id":"test"}}""")
+                    if (initial.isNotEmpty()) accept(JSONObject(sent.receive()))
+                    assertEquals("active", events.receive())
+                    command(1, "stop")
+                    assertEquals("computer.command.results", JSONObject(sent.receive()).getString("type"))
+                    calls.post("append", "Change the timer to 20 minutes")
+                    val request = JSONObject(sent.receive())
+                    assertEquals("input.text.append", request.getString("type"))
+                    assertEquals("Change the timer to 20 minutes", request.getString("text"))
+                    if (initial.isEmpty()) event("""{"type":"input.accepted","delivery":"inference_transport"}""")
+                    command(2, "stop")
+                    accept(JSONObject(sent.receive()))
+                    assertTrue(events.tryReceive().isFailure)
+                    accept(request)
+                    assertEquals("accepted", events.receive())
+                    command(3, "hangup")
+                    assertEquals("FINISHED", events.receive())
+                }
+            } finally { calls.close() }
+        }
+    }
+
+    @Test fun typedPeerCanAttachAnAudioTrackWithoutRestartingOrRecording() {
+        PeerConnectionFactory.initialize(PeerConnectionFactory.InitializationOptions.builder(context).createInitializationOptions())
+        val factory = PeerConnectionFactory.builder().createPeerConnectionFactory()
+        val peer = factory.createPeerConnection(PeerConnection.RTCConfiguration(emptyList()).apply {
+            sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
+        }, PeerEvents())!!
+        peer.setAudioRecording(false)
+        peer.setAudioPlayout(false)
+        val sender = peer.addTransceiver(MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO,
+            RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.SEND_ONLY)).sender
+        val source = factory.createAudioSource(MediaConstraints())
+        val track = factory.createAudioTrack("mic", source)
+        try {
+            assertNull(sender.track())
+            assertTrue(track.setEnabled(false))
+            assertTrue(sender.setTrack(track, false))
+            assertEquals("mic", sender.track()?.id())
+            assertFalse(track.enabled())
+        } finally {
+            peer.dispose()
+            track.dispose()
+            source.dispose()
+            factory.dispose()
+        }
+    }
+
+    @Test fun senderAcceptsBatterySaverAndRestoresNormalRate() {
+        PeerConnectionFactory.initialize(PeerConnectionFactory.InitializationOptions.builder(context).createInitializationOptions())
+        val factory = PeerConnectionFactory.builder().createPeerConnectionFactory()
+        val peer = factory.createPeerConnection(PeerConnection.RTCConfiguration(emptyList()).apply {
+            sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
+        }, PeerEvents())!!
+        val source = factory.createVideoSource(true)
+        val track = factory.createVideoTrack("screen", source)
+        try {
+            val sender = peer.addTransceiver(track,
+                RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.SEND_ONLY)).sender
+            for (saving in listOf(false, true, false)) {
+                val limits = SessionLimits.forState(false, saving, android.os.PowerManager.THERMAL_STATUS_NONE)
+                SkydiveVideo.configure(sender, limits.bitrateBps)
+                val params = sender.parameters
+                assertEquals(RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION, params.degradationPreference)
+                assertEquals(limits.bitrateBps, params.encodings.single().maxBitrateBps)
+            }
+        } finally {
+            peer.dispose()
+            track.dispose()
+            source.dispose()
+            factory.dispose()
+        }
+    }
+
     @Test fun webRtcAndCommands(): Unit = runBlocking {
         val started = SystemClock.elapsedRealtime()
         PeerConnectionFactory.initialize(PeerConnectionFactory.InitializationOptions.builder(context).createInitializationOptions())

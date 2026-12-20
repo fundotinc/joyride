@@ -30,6 +30,7 @@ import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.animation.OvershootInterpolator
 import android.widget.*
 import androidx.core.net.toUri
+import androidx.core.view.isGone
 import inc.`fun`.joyride.AccessGuide
 import inc.`fun`.joyride.R
 import kotlin.math.roundToInt
@@ -440,10 +441,15 @@ private class AccessArt(context: Context) : View(context) {
     }
 }
 
-internal class HomeView(context: Context, start: () -> Unit, options: (View) -> Unit, discord: () -> Unit) :
+internal class HomeView(context: Context, start: () -> Unit, type: () -> Unit, options: (View) -> Unit, discord: () -> Unit) :
     FrameLayout(context) {
     private val art = context.illustration(SkyView.Scene.HOME)
     private val control = FrameLayout(context)
+    private val typed = context.pill(context.getString(R.string.type_request), primary = false, tap = type).apply {
+        textSize = 15f
+        minimumHeight = context.dp(48)
+        setPadding(context.dp(22), context.dp(10), context.dp(22), context.dp(10))
+    }
     private var access: SkydiveAccessView? = null
     private val footer = LinearLayout(context)
     private val status = context.label("").apply { accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE }
@@ -493,6 +499,7 @@ internal class HomeView(context: Context, start: () -> Unit, options: (View) -> 
         control.addView(art, MATCH_PARENT, MATCH_PARENT)
         control.addView(button, MATCH_PARENT, MATCH_PARENT)
         addView(control, LayoutParams(size, size, Gravity.CENTER))
+        addView(typed, LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.CENTER_HORIZONTAL))
         status.setPadding(context.dp(20), 0, context.dp(20), 0)
         addView(status, MATCH_PARENT, WRAP_CONTENT)
         footer.apply {
@@ -515,11 +522,13 @@ internal class HomeView(context: Context, start: () -> Unit, options: (View) -> 
         addView(footer, LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.BOTTOM))
     }
 
+    private val typedHeight get() = if (typed.isGone) 0 else typed.measuredHeight
+
     // Keep the button centered unless the footer or a multi-line error would overlap it.
     override fun onMeasure(widthSpec: Int, heightSpec: Int) {
         super.onMeasure(widthSpec, heightSpec)
         val required = (access?.measuredHeight ?: control.measuredHeight) +
-            (if (access == null) status.measuredHeight else 0) + footer.measuredHeight + context.dp(96)
+            (if (access == null) status.measuredHeight + typedHeight else 0) + footer.measuredHeight + context.dp(96)
         if (measuredHeight < required) super.onMeasure(widthSpec, MeasureSpec.makeMeasureSpec(required, MeasureSpec.EXACTLY))
     }
 
@@ -532,13 +541,15 @@ internal class HomeView(context: Context, start: () -> Unit, options: (View) -> 
             it.offsetTopAndBottom(top - it.top)
             return
         }
-        val room = footer.top - status.measuredHeight - context.dp(32)
+        val room = footer.top - status.measuredHeight - typedHeight - context.dp(32)
         control.offsetTopAndBottom(minOf(0, room - control.bottom))
-        status.offsetTopAndBottom(control.bottom + context.dp(16) - status.top)
+        typed.offsetTopAndBottom(control.bottom - typed.top)
+        status.offsetTopAndBottom(control.bottom + typedHeight + context.dp(16) - status.top)
     }
 
     fun showAccount(signing: Boolean, finishing: Boolean, canResume: Boolean, error: String?, switch: () -> Unit) {
         control.visibility = GONE
+        typed.visibility = GONE
         status.visibility = GONE
         menu.visibility = if (signing) INVISIBLE else VISIBLE
         val panel = access ?: SkydiveAccessView(context, switch).also {
@@ -559,6 +570,7 @@ internal class HomeView(context: Context, start: () -> Unit, options: (View) -> 
         button.contentDescription = context.getString(if (live) R.string.stop_session else R.string.start_voice)
         button.isEnabled = live || !pending
         button.isLongClickable = !live && !pending
+        typed.visibility = if (live || pending) GONE else VISIBLE
         menu.visibility = if (live || pending) INVISIBLE else VISIBLE
         if (addWidget != null && !live && !pending && message.isEmpty()) {
             status.setText(R.string.add_widget)

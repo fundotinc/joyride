@@ -14,10 +14,15 @@ import java.util.concurrent.Executors
 internal class SkydiveCalls(
     context: Context, private val send: (String) -> Unit,
     private val activate: () -> Unit, private val end: (Outcome) -> Unit,
+    private val accepted: () -> Unit = {},
     private val dispatch: (String, JSONObject, (Boolean) -> Unit) -> Unit,
 ) : AutoCloseable {
     enum class Outcome { FINISHED, FAILED, ACCESS_DENIED }
-    private val worker = Executors.newSingleThreadExecutor { Thread(it, "Skydive-protocol") }.asCoroutineDispatcher()
+    private companion object {
+        // QuickJS manages process-wide JNI references. Queue teardown before the
+        // next session can initialize them, while keeping each JS heap separate.
+        val worker = Executors.newSingleThreadExecutor { Thread(it, "Skydive-protocol") }.asCoroutineDispatcher()
+    }
     private val scope = CoroutineScope(worker + SupervisorJob())
     private val main = Handler(Looper.getMainLooper())
     private val alarms = mutableMapOf<Long, Runnable>()
@@ -35,6 +40,7 @@ internal class SkydiveCalls(
                 engine.function("takeMessage") { current }
                 engine.function("utf8Size") { (it[0] as String).toByteArray().size }
                 engine.function("activate") { if (!closed) main.post(activate); Unit }
+                engine.function("accepted") { if (!closed) main.post(accepted); Unit }
                 engine.function("endCall") { args ->
                     val outcome = when {
                         args[1] == true -> Outcome.ACCESS_DENIED
@@ -91,11 +97,13 @@ internal class SkydiveCalls(
     }
 
     override fun close() {
+        if (closed) return
         closed = true
         scope.launch {
             alarms.values.forEach { main.removeCallbacks(it) }
             js?.close()
-            worker.close()
+            js = null
+            scope.cancel()
         }
     }
 }

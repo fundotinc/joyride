@@ -24,6 +24,7 @@ internal class SkydivePointer(context: Context) : FrameLayout(context) {
     private var greeting: SkydiveAnnouncement? = null
     private var greetingPending = false
     private var connecting = false
+    private var rockingEnabled = true
     // The rounded tip of the rendered cursor is at (4, 4) inside its 44 dp box.
     private val cursor = ImageView(context).apply {
         setImageResource(R.drawable.cursor)
@@ -113,6 +114,12 @@ internal class SkydivePointer(context: Context) : FrameLayout(context) {
         }
     }
 
+    fun setRocking(enabled: Boolean) {
+        if (rockingEnabled == enabled) return
+        rockingEnabled = enabled
+        if (enabled) showIfReady() else stopIdle()
+    }
+
     private fun stopIdle() {
         rocking.cancel()
         cursor.rotation = 0f
@@ -157,7 +164,7 @@ internal class SkydivePointer(context: Context) : FrameLayout(context) {
         }
         val bubble = greeting ?: return
         if (!isAttachedToWindow) return
-        if (!rocking.isStarted && ValueAnimator.areAnimatorsEnabled()) rocking.start()
+        if (rockingEnabled && !rocking.isStarted && ValueAnimator.areAnimatorsEnabled()) rocking.start()
         if (!greetingPending) return
         // onSizeChanged runs after measuring the children. Change the text outside that layout.
         if (isInLayout) {

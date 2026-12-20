@@ -18,23 +18,36 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
+import android.text.InputType
 import android.view.*
+import android.view.inputmethod.EditorInfo
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.animation.DecelerateInterpolator
 import android.widget.*
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import androidx.activity.ComponentActivity
+import androidx.activity.viewModels
 import androidx.browser.auth.AuthTabIntent
 import androidx.browser.customtabs.CustomTabsClient
+import androidx.core.widget.doAfterTextChanged
+import androidx.lifecycle.ViewModel
 import inc.`fun`.joyride.art.*
 import inc.`fun`.joyride.skydive.SkydiveForeground
+import inc.`fun`.joyride.skydive.MAX_TASK_LENGTH
 import inc.`fun`.joyride.skydive.SkydiveWindows
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import java.net.UnknownHostException
+
+// Preserve instructions across rotation without storing them on disk or accepting external intents.
+internal class SessionStart : ViewModel() {
+    var draft: String? = null
+    // null means no pending start. Only an explicit voice start passes the empty string.
+    var pending: String? = null
+}
 
 class MainActivity : ComponentActivity() {
     // Only the state-checked loopback request can authenticate the user.
@@ -65,7 +78,8 @@ class MainActivity : ComponentActivity() {
     private var accessDenied = false
     private var widgetStart = false
     private var offerWidget = false
-    private var pendingStart = false
+    private val request by viewModels<SessionStart>()
+    private val pendingStart get() = request.pending != null
     private var popup: PopupMenu? = null
     private var dialog: AlertDialog? = null
 
@@ -88,8 +102,7 @@ class MainActivity : ComponentActivity() {
         unwrapped = state?.getBoolean("unwrapped") == true
         awaitingLogin = state?.getBoolean("awaitingLogin") ?: signing
         accessStep = state?.getString("accessStep")?.let(AccessStep::valueOf) ?: AccessStep.INTRO
-        pendingStart = state?.getBoolean("pendingStart") == true
-        controlsWait.deadline = state?.getLong("controlsDeadline") ?: 0L
+        if (pendingStart) controlsWait.deadline = state?.getLong("controlsDeadline") ?: 0L
         accessDenied = state?.getBoolean("accessDenied") == true
         widgetStart = state?.getBoolean("widgetStart") ?: isWidgetStart(intent)
         val saved = state?.getString("page")?.let(Page::valueOf)
@@ -101,6 +114,7 @@ class MainActivity : ComponentActivity() {
             !setup.getBoolean("finished", false) -> Page.ACCESS
             else -> Page.HOME
         })
+        if (request.draft != null) composeTask()
     }
 
     override fun onSaveInstanceState(out: Bundle) {
@@ -111,7 +125,6 @@ class MainActivity : ComponentActivity() {
         out.putString("accessStep", accessStep.name)
         out.putBoolean("accessDenied", accessDenied)
         out.putBoolean("widgetStart", widgetStart)
-        out.putBoolean("pendingStart", pendingStart)
         out.putLong("controlsDeadline", controlsWait.deadline)
     }
 
@@ -132,8 +145,8 @@ class MainActivity : ComponentActivity() {
             Page.SIGN_IN -> SetupView(this, false, ::goBack, ::signIn) {}
             Page.ACCESS -> SetupView(this, true, ::goBack, ::enableAccess, ::skip)
             Page.HOME -> HomeView(this, {
-                if (live) SkydiveForeground.active?.end() else startVoice()
-            }, ::options) { browse(Uri.parse("https://discord.gg/qYBbGmwBhr")) }
+                if (live) SkydiveForeground.active?.end() else startSession("")
+            }, ::composeTask, ::options) { browse(Uri.parse("https://discord.gg/qYBbGmwBhr")) }
         }
         pages.addView(screen, MATCH_PARENT, MATCH_PARENT)
         if (intro != null) {
@@ -174,7 +187,7 @@ class MainActivity : ComponentActivity() {
             denialPending = false
             accessDenied = true
             widgetStart = false
-            pendingStart = false
+            request.pending = null
             controlsWait.deadline = 0L
             awaitingLogin = false
             signInError = null
@@ -185,7 +198,7 @@ class MainActivity : ComponentActivity() {
             return show(Page.ACCESS)
         }
         if ((page == Page.ACCESS || page == Page.HOME) && !login.signedIn && !live) {
-            pendingStart = false
+            request.pending = null
             controlsWait.deadline = 0L
             return show(Page.SIGN_IN)
         }
@@ -222,9 +235,9 @@ class MainActivity : ComponentActivity() {
                     when (controlsWait.advance(SystemClock.uptimeMillis(), connected, controlsEnabled)) {
                         ControlsWait.Result.ENABLE -> return show(Page.ACCESS)
                         ControlsWait.Result.WAIT -> main.postAtTime(reconnectTimeout, controlsWait.deadline)
-                        ControlsWait.Result.READY -> requestVoicePermissions()
+                        ControlsWait.Result.READY -> requestSessionPermissions()
                         ControlsWait.Result.TIMEOUT -> {
-                            pendingStart = false
+                            request.pending = null
                             message = getString(R.string.controls_timeout)
                         }
                         ControlsWait.Result.IDLE -> Unit
@@ -356,17 +369,17 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun skip() {
-        pendingStart = false
+        request.pending = null
         finishSetup()
     }
 
     private fun finishSetup() {
         accessStep = AccessStep.INTRO
         setup.edit().putBoolean("finished", true).apply()
-        val resumeStart = pendingStart
-        pendingStart = false
+        val task = request.pending
+        request.pending = null
         show(Page.HOME)
-        if (resumeStart) startVoice()
+        if (task != null) startSession(task)
     }
 
     private fun addWidget() {
@@ -436,18 +449,69 @@ class MainActivity : ComponentActivity() {
         options.show()
     }
 
-    private fun startVoice() {
-        if (page != Page.HOME || accessDenied || signing || live || pendingStart) return
+    private val canStartSession get() = page == Page.HOME && !accessDenied && !signing && !live && !pendingStart
+
+    private fun composeTask() {
+        if (!canStartSession || dialog?.isShowing == true) return
+        val input = EditText(this).apply {
+            hint = getString(R.string.task_hint)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            imeOptions = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+            minLines = 2
+            maxLines = 5
+            setText(request.draft)
+            setSelection(length())
+        }
+        val panel = FrameLayout(this).apply {
+            setPadding(dp(20), dp(8), dp(20), 0)
+            addView(input, MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
+        val prompt = AlertDialog.Builder(this)
+            .setTitle(R.string.type_request)
+            .setMessage(R.string.typed_sharing)
+            .setView(panel)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(R.string.start_task) { _, _ ->
+                val task = input.text.toString().trim()
+                request.draft = null
+                if (task.length in 1..MAX_TASK_LENGTH) startSession(task)
+            }
+            .setOnDismissListener {
+                request.draft = null
+                if (dialog === it) dialog = null
+            }
+            .create()
+        dialog = prompt
+        input.requestFocus()
+        prompt.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
+        prompt.show()
+        val submit = prompt.getButton(AlertDialog.BUTTON_POSITIVE)
+        submit.filterTouchesWhenObscured = true
+        fun validate() {
+            val text = input.text.toString()
+            request.draft = text
+            val tooLong = text.trim().length > MAX_TASK_LENGTH
+            input.error = if (tooLong) getString(R.string.task_too_long) else null
+            submit.isEnabled = text.isNotBlank() && !tooLong
+        }
+        input.doAfterTextChanged { validate() }
+        validate()
+    }
+
+    private fun startSession(task: String) {
+        if (!canStartSession) return
         offerWidget = false
         message = ""
         if (!login.signedIn) return show(Page.SIGN_IN)
-        pendingStart = true
+        request.pending = task
         controlsWait.begin(SystemClock.uptimeMillis())
         refresh()
     }
 
-    private fun requestVoicePermissions() {
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
+    private fun requestSessionPermissions() {
+        val task = request.pending ?: return
+        if (task.isEmpty() && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), MICROPHONE)
         else share()
     }
@@ -464,10 +528,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onRequestPermissionsResult(code: Int, names: Array<String>, grants: IntArray) {
         super.onRequestPermissionsResult(code, names, grants)
-        if (code != MICROPHONE || !pendingStart) return
+        if (code != MICROPHONE || request.pending != "") return
         if (grants.firstOrNull() == PackageManager.PERMISSION_GRANTED) share()
         else {
-            pendingStart = false
+            request.pending = null
             message = "Allow microphone access to start a voice session."
             refresh()
         }
@@ -475,12 +539,13 @@ class MainActivity : ComponentActivity() {
 
     override fun onActivityResult(code: Int, result: Int, data: Intent?) {
         super.onActivityResult(code, result, data)
-        if (code != SCREEN || !pendingStart) return
-        pendingStart = false
+        if (code != SCREEN) return
+        val task = request.pending ?: return
+        request.pending = null
         if (result == RESULT_OK && data != null && login.signedIn && !live) {
             if (!connected) message = getString(R.string.controls_timeout)
             else startForegroundService(Intent(this, SkydiveForeground::class.java)
-                .putExtra("projection", data).putExtra("task", ""))
+                .putExtra("projection", data).putExtra("task", task))
         }
         refresh()
     }
@@ -500,9 +565,9 @@ class MainActivity : ComponentActivity() {
         refresh()
         if (widgetStart) {
             widgetStart = false
-            if (page == Page.HOME && !live && !pendingStart) {
+            if (canStartSession) {
                 dialog?.dismiss()
-                startVoice()
+                startSession("")
             }
         }
     }
@@ -516,6 +581,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        if (isChangingConfigurations) dialog?.setOnDismissListener(null)
         dialog?.dismiss()
         super.onDestroy()
     }

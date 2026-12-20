@@ -67,6 +67,8 @@ internal class SkydiveGesture(private val ax: SkydiveWindows, private val screen
         val y = p.optInt("y", p.optInt("from_y", -1)) * sy
         if (!screen.contains(x.toInt(), y.toInt())) return done(false)
         val phase = p.optString("phase")
+        if ((method == "click" || method == "drag" && (phase == "down" || phase.isEmpty())) &&
+            overlay.covers(x, y)) return done(false)
         val id = p.optLong("gesture_id", -1)
         val touch = held
         if (touch != null && (touch.pending || touch.cancelled || method != "drag" ||

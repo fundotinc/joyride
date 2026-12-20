@@ -173,7 +173,10 @@ export function typedSession({instruction, voice = false, send, ready, close, co
           onStage?.('resultReceipt');
           return;
         }
-        if (voice && active && !receipt && event.delivery === 'inference_transport') return;
+        // A voice acknowledgement may arrive while a text turn is pending.
+        // Only the matching client event can complete that turn.
+        if (voice && active && event.delivery === 'inference_transport' &&
+            (!receipt || (event.client_event_id !== receipt.event_id && event.submission_id == null))) return;
         if (!receipt || event.delivery !== 'inference_transport' ||
             event.client_event_id !== receipt.event_id ||
             (event.submission_id !== undefined && event.submission_id !== receipt.submission_id)) {
@@ -222,5 +225,6 @@ export function typedSession({instruction, voice = false, send, ready, close, co
       throw error;
     }
   }
-  return {answer, receive, stop, disconnect, append, connection};
+  function enableVoice() { if (active && !ended) voice = true; }
+  return {answer, receive, stop, disconnect, append, connection, enableVoice};
 }

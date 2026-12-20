@@ -75,11 +75,11 @@ internal class SkydiveVideo(context: EglBase.Context,
 
         // Desktop commands use picture coordinates. On a slow connection
         // WebRTC should shed frames before changing the screen geometry.
-        fun configure(sender: RtpSender) {
+        fun configure(sender: RtpSender, bitrateBps: Int = SessionLimits.NORMAL_BITRATE) {
             val params = sender.parameters
             params.degradationPreference = RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION
-            params.encodings.forEach { it.maxBitrateBps = 1_500_000 }
-            if (!sender.setParameters(params)) android.util.Log.w("Joyride", "Using WebRTC default rate control")
+            params.encodings.forEach { it.maxBitrateBps = bitrateBps }
+            if (!sender.setParameters(params)) android.util.Log.w("Joyride", "WebRTC rejected bitrate cap $bitrateBps")
         }
     }
 

@@ -36,6 +36,13 @@ class SkydiveWindows : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
         val active = SkydiveForeground.active ?: return
         if (event.eventType == AccessibilityEvent.TYPE_TOUCH_INTERACTION_START) active.interruptInput()
+        when (event.eventType) {
+            AccessibilityEvent.TYPE_TOUCH_INTERACTION_END, AccessibilityEvent.TYPE_VIEW_CLICKED,
+            AccessibilityEvent.TYPE_VIEW_SCROLLED -> return active.interaction()
+            AccessibilityEvent.TYPE_TOUCH_INTERACTION_START,
+            AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED -> active.interaction()
+            else -> Unit
+        }
         active.observe()
     }
 
@@ -70,7 +77,8 @@ class SkydiveWindows : AccessibilityService() {
             super.onStartInput(attribute, restarting)
             val active = SkydiveForeground.active ?: return
             val window = windows.firstOrNull { it.isFocused }
-            binding = if (window != null && window.isActive && attribute.packageName != null)
+            binding = if (window != null && window.isActive && attribute.packageName != null &&
+                attribute.packageName != packageName)
                 Binding(window.id, attribute.packageName) else null
             active.observe()
         }

@@ -72,7 +72,7 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
   const rpc = (method, params) => call('cua.call', {method, params:{...params, app}}, sessionId, threadId);
   let stopped, reading = false, acting = false, cursor, frame, stream_id, showCursor, foreground, wheel;
   let drag, edit, sleeping, modifierTimer, modifiers = [];
-  let liveVoice = false, ink = false;
+  let multiTurn = false, ink = false;
   let sequence = -1, refresh, inputEpoch = 0, lastStamp = -1, resample = false;
   const pictures = new Map();
   function endDrag() {
@@ -107,7 +107,7 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
     stream_id = state.stream_id;
     showCursor = state.cursor === true;
     foreground = state.foreground === true;
-    liveVoice = foreground && state.live_voice === true;
+    multiTurn = foreground && (state.live_voice === true || state.multi_turn === true);
     ink = foreground && state.ink === true;
     wheel = !foreground && state.wheel === true;
     signal?.throwIfAborted();
@@ -420,8 +420,8 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
       if (!stopped) void rpc('drag', {stream_id, gesture_id, input_window, phase:'cancel'})
         .catch(error => { if (!stopped) { onFailure?.(error); void stop().catch(() => {}); } });
     }
-  }, liveVoice ? () => {
-    // The next spoken instruction needs its own post-stop observation.
+  }, multiTurn ? () => {
+    // The next instruction needs its own post-stop observation.
     pictures.clear();
     inputEpoch++;
     resample = true;
@@ -433,7 +433,10 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
   }
   function redirect({forgetPictures = false} = {}) {
     active();
-    if (forgetPictures) pictures.clear();
+    if (forgetPictures) {
+      pictures.clear();
+      inputEpoch++;
+    }
     events.interrupt();
   }
   // Service status is display-only. Use the last eligible picture unless

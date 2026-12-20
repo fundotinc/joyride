@@ -40,7 +40,8 @@ internal class Description : SdpObserver {
 }
 
 internal class SkydivePeer(private val owner: SkydiveForeground, private val task: String,
-    private val permission: Intent, private var size: Pair<Int, Int>) : AutoCloseable {
+    private val permission: Intent, private var size: Pair<Int, Int>,
+    private var limits: SessionLimits) : AutoCloseable {
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor { Thread(it, "Skydive-WebRTC") }.asCoroutineDispatcher()
     private val scope = CoroutineScope(worker + SupervisorJob())
@@ -51,9 +52,11 @@ internal class SkydivePeer(private val owner: SkydiveForeground, private val tas
     private var factory: PeerConnectionFactory? = null
     private var pc: PeerConnection? = null
     private var video: VideoSource? = null
+    private var videoSender: RtpSender? = null
     private var track: VideoTrack? = null
     private var audio: AudioSource? = null
     private var mic: AudioTrack? = null
+    private var audioSender: RtpSender? = null
     private var texture: SurfaceTextureHelper? = null
     private var capture: ScreenCapturerAndroid? = null
     @Volatile private var channel: DataChannel? = null
@@ -66,12 +69,14 @@ internal class SkydivePeer(private val owner: SkydiveForeground, private val tas
             SkydiveCalls.Outcome.FAILED -> finish("Session declined or interrupted")
             SkydiveCalls.Outcome.ACCESS_DENIED -> finish("Skydive access denied", denied = true)
         }
-    }, owner::dispatch)
+    }, owner::accepted, owner::dispatch)
     private fun finish(reason: String?, denied: Boolean = false) {
         main.post { if (!closed) owner.end(reason, accessDenied = denied) }
     }
     private fun send(text: String) {
         if (closed) return
+        // Command receipts also cover the end of a live voice turn.
+        main.post { if (live && !closed) owner.expectPicture() }
         scope.launch {
             if (!closed && channel?.send(DataChannel.Buffer(ByteBuffer.wrap(text.toByteArray()), false)) != true)
                 finish("Connection lost")
@@ -79,6 +84,26 @@ internal class SkydivePeer(private val owner: SkydiveForeground, private val tas
     }
 
     fun interrupt() = calls.post("interrupt")
+    fun append(text: String) = calls.post("append", text)
+
+    // A typed start negotiates an empty sender. Attach a microphone only
+    // after an explicit request and permission, without a new projection.
+    fun microphone(enabled: Boolean) {
+        scope.launch {
+            if (closed || !live) return@launch
+            try {
+                if (enabled && mic == null) {
+                    val source = factory!!.createAudioSource(MediaConstraints()).also { audio = it }
+                    mic = factory!!.createAudioTrack("mic", source).apply { setEnabled(false) }
+                    check(audioSender!!.setTrack(mic, false))
+                    calls.post("microphone")
+                }
+                pc!!.setAudioRecording(enabled)
+                check(mic!!.setEnabled(enabled))
+                main.post { if (!closed) owner.microphoneChanged(enabled) }
+            } catch (_: RuntimeException) { finish("Microphone change failed") }
+        }
+    }
 
     private val events = object : PeerEvents() {
         override fun onConnectionChange(state: PeerConnectionState) {
@@ -135,13 +160,14 @@ internal class SkydivePeer(private val owner: SkydiveForeground, private val tas
                     val source = f.createAudioSource(MediaConstraints()).also { audio = it }
                     mic = f.createAudioTrack("mic", source).apply { setEnabled(false) }
                     peer.addTransceiver(mic, RtpTransceiver.RtpTransceiverInit(SEND_RECV))
-                } else peer.addTransceiver(MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO,
-                    RtpTransceiver.RtpTransceiverInit(SEND_ONLY))
+                } else audioSender = peer.addTransceiver(MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO,
+                    RtpTransceiver.RtpTransceiverInit(SEND_ONLY)).sender
                 val source = f.createVideoSource(true).also { video = it }
-                source.adaptOutputFormat(size.first, size.second, SkydiveVideo.MAX_FPS)
+                source.adaptOutputFormat(size.first, size.second, limits.fps)
                 track = f.createVideoTrack("screen", source)
                 val sender = peer.addTransceiver(track, RtpTransceiver.RtpTransceiverInit(SEND_ONLY)).sender
-                SkydiveVideo.configure(sender)
+                videoSender = sender
+                SkydiveVideo.configure(sender, limits.bitrateBps)
                 channel = peer.createDataChannel("", DataChannel.Init().apply { negotiated = true; id = 0 })
                 channel!!.registerObserver(listener)
                 stage = "Offer"
@@ -178,6 +204,21 @@ internal class SkydivePeer(private val owner: SkydiveForeground, private val tas
         }
     }
 
+    // Rate changes share the media worker with resize and teardown. Keep the projection alive.
+    fun limit(next: SessionLimits) {
+        scope.launch {
+            if (closed) return@launch
+            val previous = limits
+            limits = next
+            try {
+                if (previous.fps != next.fps)
+                    video?.adaptOutputFormat(size.first, size.second, next.fps)
+                if (previous.bitrateBps != next.bitrateBps)
+                    videoSender?.let { SkydiveVideo.configure(it, next.bitrateBps) }
+            } catch (_: RuntimeException) { finish("Video rate change failed") }
+        }
+    }
+
     // Serialize with activation and shutdown. Resize the existing projection
     // rather than consuming the single-use screen sharing grant again.
     fun resize(next: Pair<Int, Int>) {
@@ -185,8 +226,8 @@ internal class SkydivePeer(private val owner: SkydiveForeground, private val tas
             if (closed || next == size) return@launch
             size = next
             try {
-                video?.adaptOutputFormat(next.first, next.second, SkydiveVideo.MAX_FPS)
-                capture?.changeCaptureFormat(next.first, next.second, SkydiveVideo.MAX_FPS)
+                video?.adaptOutputFormat(next.first, next.second, limits.fps)
+                capture?.changeCaptureFormat(next.first, next.second, limits.fps)
             } catch (_: Exception) { finish("Screen resize failed") }
         }
     }
@@ -212,7 +253,7 @@ internal class SkydivePeer(private val owner: SkydiveForeground, private val tas
                 })
                 capture = capturer
                 live = true
-                capturer.startCapture(size.first, size.second, SkydiveVideo.MAX_FPS)
+                capturer.startCapture(size.first, size.second, limits.fps)
                 if (voice && !closed) {
                     pc!!.setAudioRecording(true)
                     mic!!.setEnabled(true)
@@ -235,6 +276,8 @@ internal class SkydivePeer(private val owner: SkydiveForeground, private val tas
             channel?.unregisterObserver()
             channel?.dispose()
             channel = null
+            videoSender = null
+            audioSender = null
             pc?.dispose()
             track?.dispose()
             mic?.dispose()

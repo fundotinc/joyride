@@ -1,5 +1,11 @@
 # Screen video performance
 
+The measurements below predate the adaptive limits. The scrolling probe sets its own FPS and uses the normal video bitrate ceiling. It bypasses the foreground service and cannot verify automatic rate changes, thermal warnings or battery savings.
+
+For the adaptive draft, use the same device, screen brightness and network for each run. Compare equal periods of scrolling and waiting, record video throughput and device energy use, and check that the first command after a pause still works. Toggle Android Battery Saver during a session and rotate the device to check that the cap persists until Battery Saver is turned off. Use simulated thermal states for warning tests.
+
+## Original scrolling benchmark
+
 Version 0.1.1 targets up to 30 FPS at 540 pixels wide. Static screens can produce far fewer frames. WebRTC adjusts to link capacity with a 1.5 Mbps video target ceiling and prioritizes stable screen dimensions so command coordinates remain usable.
 
 To repeat the scrolling benchmark on a dedicated test phone, set `ANDROID_SERIAL` first. The debug app and test package are separate from the signed app.
