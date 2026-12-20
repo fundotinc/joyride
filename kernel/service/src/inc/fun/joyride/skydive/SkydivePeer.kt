@@ -80,6 +80,20 @@ internal class SkydivePeer(private val owner: SkydiveForeground, private val tas
 
     fun interrupt() = calls.post("interrupt")
 
+    fun setRecording(enabled: Boolean, applied: () -> Unit) {
+        scope.launch {
+            if (closed) return@launch
+            try {
+                if (voice) {
+                    if (enabled) pc!!.setAudioRecording(true)
+                    check(mic!!.setEnabled(enabled))
+                    if (!enabled) pc!!.setAudioRecording(false)
+                }
+                main.post { if (!closed) applied() }
+            } catch (_: Exception) { finish("Could not update microphone") }
+        }
+    }
+
     private val events = object : PeerEvents() {
         override fun onConnectionChange(state: PeerConnectionState) {
             if (state == PeerConnectionState.FAILED || state == PeerConnectionState.DISCONNECTED ||

@@ -27,6 +27,8 @@ To add a home screen widget, open the **•••** menu and choose [**Add Widge
 
 During a session, Joyride shares your screen and microphone audio with OpenAI. Return to Joyride and tap **Stop** to end sharing. Sessions end automatically after 10 minutes.
 
+During a voice call, return to Joyride and choose **••• → Pause sharing** to suspend new screen frames, microphone audio and remote input. **Resume sharing** requires a fresh screen observation. The projection stays open and the original ten-minute timer continues.
+
 ## Develop
 
 Use JDK 21, Android SDK 37, Build Tools 37.0.0 or 36.0.0, and Node 24+. Set `JAVA_HOME` and `ANDROID_HOME`.

@@ -35,6 +35,8 @@ class SkydiveForeground : android.app.Service() {
     private var controls: SkydiveOverlays? = null
     private var gesture: SkydiveGesture? = null
     private var peer: SkydivePeer? = null
+    internal var paused: Boolean? = null
+        private set
     private var target: SkydiveWindows.Target? = null
     private var serial = 0L
     private var w = 0
@@ -88,9 +90,25 @@ class SkydiveForeground : android.app.Service() {
         if (active !== this) return
         main.removeCallbacks(deadline)
         controls?.connected(voice)
+        if (voice) paused = false
         MainActivity.update(getString(if (voice) R.string.listening else R.string.working))
         observe()
         Log.i("Joyride", "Connected in ${SystemClock.elapsedRealtime()-start} ms")
+    }
+
+    internal fun setSharingPaused(value: Boolean) {
+        if (active !== this || paused == null || paused == value) return
+        paused = value
+        target = null
+        w = 0
+        h = 0
+        controls?.targetChanged(false)
+        interruptInput()
+        peer?.setRecording(!value) {
+            if (active !== this || paused != value) return@setRecording
+            observe()
+            MainActivity.update(if (value) "Paused · Screen and audio sharing stopped" else getString(R.string.listening))
+        }
     }
 
     private fun captureSize() = SkydiveVideo.captureSize(screen.width(), screen.height())
@@ -101,7 +119,7 @@ class SkydiveForeground : android.app.Service() {
     }
 
     fun observe() {
-        if (active !== this) return
+        if (active !== this || paused == true) return
         val bounds = ax.getSystemService(WindowManager::class.java)!!.maximumWindowMetrics.bounds
         val resized = bounds != screen
         val next = runCatching { ax.target() }.getOrNull()

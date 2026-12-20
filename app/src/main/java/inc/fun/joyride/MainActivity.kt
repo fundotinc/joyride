@@ -401,8 +401,19 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun options(anchor: View) {
-        if (live || pendingStart || signing || popup != null) return
+        if (pendingStart || signing || popup != null) return
         val options = PopupMenu(this, anchor, Gravity.END, 0, R.style.InstantPopupMenu)
+        val session = SkydiveForeground.active
+        if (session != null) {
+            val current = session.paused ?: return
+            options.menu.add(if (current) "Resume sharing" else "Pause sharing").setOnMenuItemClickListener {
+                session.setSharingPaused(!current)
+                true
+            }
+            options.setOnDismissListener { popup = null }
+            popup = options
+            return options.show()
+        }
         options.menu.add(R.string.add_widget).setOnMenuItemClickListener {
             addWidget()
             true
