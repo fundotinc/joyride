@@ -28,15 +28,22 @@ class SkydiveWindows : AccessibilityService() {
         dismissEndAlert()
         binding = null
         instance = null
-        SkydiveForeground.active?.end()
+        SkydiveForeground.active?.takeIf { it.usesAccessibility }?.end()
         MainActivity.update()
         return super.onUnbind(intent)
     }
-    override fun onInterrupt() { SkydiveForeground.active?.end() }
+    override fun onInterrupt() {
+        SkydiveForeground.active?.takeIf { it.usesAccessibility }?.end()
+    }
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
-        val active = SkydiveForeground.active ?: return
+        val active = SkydiveForeground.active?.takeIf { it.usesAccessibility } ?: return
         if (event.eventType == AccessibilityEvent.TYPE_TOUCH_INTERACTION_START) active.interruptInput()
         active.observe()
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+            event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED
+        ) {
+            active.onUiEventChanged()
+        }
     }
 
     // The non-interactive pill outlives the foreground session.
@@ -81,13 +88,20 @@ class SkydiveWindows : AccessibilityService() {
         }
     }
 
+    internal fun canTakeScreenshot(): Boolean {
+        val caps = serviceInfo?.capabilities ?: return false
+        return (caps and android.accessibilityservice.AccessibilityServiceInfo.CAPABILITY_CAN_TAKE_SCREENSHOT) != 0
+    }
+
     data class Target(val id: Int, val app: String, val keyboard: Int?, val editor: AccessibilityNodeInfo?,
                       val input: Binding? = null)
     fun target(): Target? {
         if (instance !== this || getSystemService(KeyguardManager::class.java)!!.isKeyguardLocked ||
             !getSystemService(PowerManager::class.java)!!.isInteractive) return null
         val all = windows
-        val focused = all.firstOrNull { it.isFocused } ?: return null
+        val focused = all.firstOrNull { it.isFocused }
+            ?: all.firstOrNull { it.isActive && it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+            ?: return null
         if (focused.displayId != 0) return null
         if (binding?.window != focused.id) binding = null
         val root = focused.root

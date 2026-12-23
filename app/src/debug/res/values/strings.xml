@@ -1,5 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Distinguish the two services when testing alongside a release install. -->
-    <string name="app_name" translatable="false">Joyride Dev</string>
-    <string name="controls_name" translatable="false">Joyride Controls (Dev)</string>
+    <string name="app_name" translatable="false">Joyride Plus</string>
+    <string name="controls_name" translatable="false">Joyride Plus Controls</string>
 </resources>

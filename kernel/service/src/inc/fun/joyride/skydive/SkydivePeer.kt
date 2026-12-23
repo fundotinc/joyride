@@ -142,7 +142,7 @@ internal class SkydivePeer(private val owner: SkydiveForeground, private val tas
                     tcpCandidatePolicy = TcpCandidatePolicy.DISABLED
                 }, events))
                 pc = peer
-                peer.setAudioPlayout(false)
+                peer.setAudioPlayout(voice)
                 peer.setAudioRecording(false)
                 if (voice) {
                     val source = f.createAudioSource(MediaConstraints()).also { audio = it }

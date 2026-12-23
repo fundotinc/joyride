@@ -1,7 +1,8 @@
 <inset xmlns:android="http://schemas.android.com/apk/res/android" android:inset="16dp">
     <shape>
-        <solid android:color="#222225"/>
-        <corners android:radius="24dp"/>
-        <padding android:top="8dp" android:bottom="8dp"/>
+        <solid android:color="@color/m3_surface_container_high" />
+        <stroke android:width="1dp" android:color="@color/m3_outline_variant" />
+        <corners android:radius="28dp" />
+        <padding android:top="10dp" android:bottom="10dp" />
     </shape>
 </inset>

@@ -261,17 +261,28 @@ internal class SetupView(
     private val detail = context.label("").apply { accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE }
     private val action = context.pill("", tap = primary)
     private val later = context.pill("Skip for now", false, skip)
+    private val altLink = context.label("", size = 14, color = 0xff67b3ff.toInt(), weight = 600).apply {
+        visibility = GONE
+        minimumHeight = context.dp(48)
+        gravity = Gravity.END or Gravity.CENTER_VERTICAL
+        setPadding(context.dp(12), 0, 0, 0)
+    }
     private val center: FrameLayout
 
     init {
         orientation = VERTICAL
         setPagePadding(top = context.dp(4))
-        addView(ImageButton(context).apply {
+        val topBar = FrameLayout(context)
+        topBar.addView(ImageButton(context).apply {
             setImageResource(R.drawable.back)
             contentDescription = "Back"
             background = null
             setOnClickListener { back() }
-        }, LayoutParams(context.dp(48), context.dp(48)).apply { marginStart = -context.dp(18) })
+        }, FrameLayout.LayoutParams(context.dp(48), context.dp(48), Gravity.START or Gravity.CENTER_VERTICAL).apply {
+            marginStart = -context.dp(18)
+        })
+        topBar.addView(altLink, FrameLayout.LayoutParams(WRAP_CONTENT, context.dp(48), Gravity.END or Gravity.CENTER_VERTICAL))
+        addView(topBar, MATCH_PARENT, context.dp(48))
         addView(heading, MATCH_PARENT, WRAP_CONTENT)
         val kind = if (access) SkyView.Scene.ACCESS else SkyView.Scene.SIGN_IN
         center = object : FrameLayout(context) {
@@ -367,6 +378,18 @@ internal class SetupView(
         action.alpha = if (busy) .6f else 1f
         later.visibility = if (canSkip) VISIBLE else GONE
     }
+
+    fun setAlternateAction(label: String?, onClick: (() -> Unit)?) {
+        if (label != null && onClick != null) {
+            altLink.text = label
+            altLink.setOnClickListener { onClick() }
+            altLink.visibility = VISIBLE
+        } else {
+            altLink.text = ""
+            altLink.setOnClickListener(null)
+            altLink.visibility = GONE
+        }
+    }
 }
 
 /** Reuse the setup artwork and controls, with a small lock attached to Joy. */
@@ -440,20 +463,127 @@ private class AccessArt(context: Context) : View(context) {
     }
 }
 
-internal class HomeView(context: Context, start: () -> Unit, options: (View) -> Unit, discord: () -> Unit) :
+internal class HomeView(context: Context, start: () -> Unit, options: (View) -> Unit, @Suppress("UNUSED_PARAMETER") discord: () -> Unit = {}) :
     FrameLayout(context) {
     private val art = context.illustration(SkyView.Scene.HOME)
     private val control = FrameLayout(context)
     private var access: SkydiveAccessView? = null
-    private val footer = LinearLayout(context)
-    private val status = context.label("").apply { accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE }
+    private val statusDot = View(context)
+    private val statusText = TextView(context).apply {
+        textSize = 13f
+        includeFontPadding = false
+        setTextColor(M3.ON_SURFACE_VARIANT)
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        gravity = Gravity.CENTER
+        accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
+    }
+    private val statusRow = LinearLayout(context).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER
+        setPadding(context.dp(20), 0, context.dp(20), 0)
+        addView(statusDot, LinearLayout.LayoutParams(context.dp(8), context.dp(8)).apply { marginEnd = context.dp(8) })
+        addView(statusText, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+        visibility = GONE
+    }
+    private val headerIcon = ImageView(context).apply {
+        scaleType = ImageView.ScaleType.FIT_CENTER
+        visibility = GONE
+    }
+    private val headerTitle = TextView(context).apply {
+        textSize = 19f
+        maxLines = 1
+        ellipsize = TextUtils.TruncateAt.END
+        includeFontPadding = false
+        setTextColor(M3.ON_SURFACE)
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        visibility = GONE
+    }
     private val menu = ImageButton(context).apply {
-        setImageResource(R.drawable.more)
-        setBackgroundResource(R.drawable.more_background)
-        contentDescription = context.getString(R.string.more_options)
+        setImageResource(R.drawable.ic_settings_gear)
+        background = M3.ovalRipple(context)
+        contentDescription = context.getString(R.string.app_settings_menu)
+        scaleType = ImageView.ScaleType.CENTER_INSIDE
         filterTouchesWhenObscured = true
         setOnClickListener { options(it) }
     }
+    private val topBar = LinearLayout(context).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(context.dp(18), context.dp(8), context.dp(12), context.dp(4))
+        addView(headerIcon, LinearLayout.LayoutParams(context.dp(24), context.dp(24)).apply { marginEnd = context.dp(10) })
+        addView(headerTitle, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginEnd = context.dp(8) })
+        addView(menu, LinearLayout.LayoutParams(context.dp(44), context.dp(44)))
+    }
+    private val modeRow = LinearLayout(context).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(context.dp(16), context.dp(6), context.dp(16), context.dp(4))
+        visibility = GONE
+    }
+    private val actionsCard = LinearLayout(context).apply {
+        orientation = LinearLayout.VERTICAL
+        val p = context.dp(14)
+        setPadding(p, context.dp(13), p, context.dp(13))
+        background = M3.shape(context, M3.SURFACE_CONTAINER, 24, stroke = M3.OUTLINE)
+        visibility = GONE
+    }
+    private val actionsHeader = LinearLayout(context).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(context.dp(4), 0, context.dp(2), context.dp(10))
+    }
+    private val actionsTitle = TextView(context).apply {
+        text = context.getString(R.string.quick_actions_title)
+        textSize = 13.5f
+        includeFontPadding = false
+        setTextColor(M3.ON_SURFACE)
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+    }
+    private val actionsBadge = TextView(context).apply {
+        textSize = 11f
+        includeFontPadding = false
+        setTextColor(M3.ON_SURFACE_VARIANT)
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        setPadding(context.dp(10), context.dp(3), context.dp(10), context.dp(3))
+        background = M3.shape(context, M3.SURFACE_CONTAINER_HIGHEST, 100)
+    }
+    private val actionsGrid = LinearLayout(context).apply {
+        orientation = LinearLayout.VERTICAL
+    }
+    private val permissionsCard = LinearLayout(context).apply {
+        orientation = LinearLayout.VERTICAL
+        val p = context.dp(14)
+        setPadding(p, context.dp(13), p, context.dp(13))
+        background = M3.shape(context, M3.SURFACE_CONTAINER, 24, stroke = M3.OUTLINE)
+        visibility = GONE
+    }
+    private val permissionsHeader = LinearLayout(context).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(context.dp(4), 0, context.dp(2), context.dp(10))
+    }
+    private val permissionsTitle = TextView(context).apply {
+        text = context.getString(R.string.permissions_title)
+        textSize = 13.5f
+        includeFontPadding = false
+        setTextColor(M3.ON_SURFACE)
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+    }
+    private val permissionsBadgeRow = LinearLayout(context).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(context.dp(10), context.dp(3), context.dp(9), context.dp(3))
+    }
+    private val permissionsBadgeText = TextView(context).apply {
+        textSize = 11f
+        includeFontPadding = false
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+    }
+    private val permissionsBadgeCheck = View(context)
+    private val permissionsGrid = LinearLayout(context).apply {
+        orientation = LinearLayout.VERTICAL
+    }
+    private var statusBound = false
     private val button = object : Button(context) {
         override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
             super.onInitializeAccessibilityNodeInfo(info)
@@ -485,61 +615,195 @@ internal class HomeView(context: Context, start: () -> Unit, options: (View) -> 
     }
 
     init {
-        val size = context.dp(204)
-        addView(menu, LayoutParams(context.dp(48), context.dp(48), Gravity.TOP or Gravity.END).apply {
-            topMargin = context.dp(8)
-            marginEnd = context.dp(14)
-        })
+        val size = context.dp(202)
+        addView(topBar, LayoutParams(MATCH_PARENT, context.dp(56), Gravity.TOP))
+        addView(modeRow, LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.TOP))
         control.addView(art, MATCH_PARENT, MATCH_PARENT)
         control.addView(button, MATCH_PARENT, MATCH_PARENT)
         addView(control, LayoutParams(size, size, Gravity.CENTER))
-        status.setPadding(context.dp(20), 0, context.dp(20), 0)
-        addView(status, MATCH_PARENT, WRAP_CONTENT)
-        footer.apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            setPagePadding()
-            addView(context.label("Join our Discord", color = ink, weight = 600).apply {
-                setCompoundDrawablesRelativeWithIntrinsicBounds(0, 0, R.drawable.external, 0)
-                compoundDrawablePadding = context.dp(4)
-                minimumHeight = context.dp(48)
-                setOnClickListener { discord() }
-            }, WRAP_CONTENT, WRAP_CONTENT)
-            addView(context.label(context.getText(R.string.home_credit), size = 14).apply {
-                // Match the bottom baseline of the standard setup captions.
-                setLastBaselineToBottomHeight(status.paint.fontMetricsInt.descent)
-                setLinkTextColor(ink)
-                movementMethod = LinkMovementMethod.getInstance()
-            })
-        }
-        addView(footer, LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.BOTTOM))
+        addView(statusRow, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+
+        actionsHeader.addView(actionsTitle, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        actionsHeader.addView(actionsBadge, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+        actionsCard.addView(actionsHeader, MATCH_PARENT, WRAP_CONTENT)
+        actionsCard.addView(actionsGrid, MATCH_PARENT, WRAP_CONTENT)
+        addView(actionsCard, LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.BOTTOM).apply {
+            marginStart = context.dp(16)
+            marginEnd = context.dp(16)
+        })
+
+        permissionsBadgeRow.addView(permissionsBadgeText, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+        permissionsBadgeRow.addView(
+            permissionsBadgeCheck,
+            LinearLayout.LayoutParams(context.dp(12), context.dp(12)).apply { marginStart = context.dp(4) },
+        )
+        permissionsHeader.addView(permissionsTitle, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        permissionsHeader.addView(permissionsBadgeRow, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+        permissionsCard.addView(permissionsHeader, MATCH_PARENT, WRAP_CONTENT)
+        permissionsCard.addView(permissionsGrid, MATCH_PARENT, WRAP_CONTENT)
+        addView(permissionsCard, LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.BOTTOM).apply {
+            marginStart = context.dp(16)
+            marginEnd = context.dp(16)
+            bottomMargin = context.dp(16)
+        })
     }
 
-    // Keep the button centered unless the footer or a multi-line error would overlap it.
+    private fun populateTwoColumnGrid(target: LinearLayout, views: List<View>, rowGapDp: Int = 8) {
+        target.removeAllViews()
+        val rows = views.chunked(2)
+        rows.forEachIndexed { rowIdx, pair ->
+            val row = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+            pair.forEachIndexed { colIdx, child ->
+                row.addView(
+                    child,
+                    LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply {
+                        if (colIdx == 0 && pair.size > 1) marginEnd = context.dp(4)
+                        if (colIdx == 1) marginStart = context.dp(4)
+                    },
+                )
+            }
+            if (pair.size == 1 && rows.size > 1) {
+                row.addView(View(context), LinearLayout.LayoutParams(0, 0, 1f).apply { marginStart = context.dp(4) })
+            }
+            target.addView(
+                row,
+                LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+                    if (rowIdx > 0) topMargin = context.dp(rowGapDp)
+                },
+            )
+        }
+    }
+
+    fun bindStatus(model: HomeStatusModel, showControls: Boolean) {
+        statusBound = true
+        headerIcon.setImageResource(model.headerIconRes)
+        headerIcon.imageTintList = model.headerIconTint?.let(android.content.res.ColorStateList::valueOf)
+        headerTitle.text = model.headerTitle
+        headerIcon.visibility = if (showControls) VISIBLE else GONE
+        headerTitle.visibility = if (showControls) VISIBLE else GONE
+
+        modeRow.removeAllViews()
+        if (showControls) {
+            modeRow.addView(
+                M3.modeCard(
+                    context,
+                    model.providerIconRes,
+                    model.providerIconTint,
+                    model.providerLabel,
+                    model.providerSub,
+                    M3.PRIMARY_CONTAINER,
+                    M3.PRIMARY_STROKE,
+                    model.onProviderTap,
+                ),
+                LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginEnd = context.dp(6) },
+            )
+            modeRow.addView(
+                M3.modeCard(
+                    context,
+                    model.controlIconRes,
+                    model.controlIconTint,
+                    model.controlLabel,
+                    model.controlSub,
+                    if (model.controlReady) M3.SUCCESS_CONTAINER else M3.WARNING_CONTAINER,
+                    if (model.controlReady) M3.SUCCESS_STROKE else M3.WARNING_STROKE,
+                    model.onControlTap,
+                ),
+                LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginStart = context.dp(6) },
+            )
+            modeRow.visibility = VISIBLE
+        } else {
+            modeRow.visibility = GONE
+        }
+
+        statusDot.background = M3.shape(context, if (model.allReady) M3.SUCCESS else M3.WARNING, 100)
+        statusDot.visibility = if (showControls && statusRow.visibility == VISIBLE && !statusText.isClickable) VISIBLE else GONE
+
+        if (showControls && model.quickActions.isNotEmpty()) {
+            actionsBadge.text = model.quickActionsSummary
+            populateTwoColumnGrid(
+                actionsGrid,
+                model.quickActions.map { M3.quickActionButton(context, it) },
+                rowGapDp = 9,
+            )
+            actionsCard.visibility = VISIBLE
+        } else {
+            actionsCard.visibility = GONE
+        }
+
+        if (showControls && model.permissions.isNotEmpty()) {
+            permissionsBadgeText.text = model.permissionsSummary
+            permissionsBadgeText.setTextColor(if (model.allReady) M3.SUCCESS else M3.WARNING)
+            permissionsBadgeCheck.background = if (model.allReady) M3.checkDrawable(context, M3.SUCCESS, 11) else null
+            permissionsBadgeCheck.visibility = if (model.allReady) VISIBLE else GONE
+            permissionsBadgeRow.background = M3.shape(
+                context,
+                if (model.allReady) M3.SUCCESS_CONTAINER else M3.WARNING_CONTAINER,
+                100,
+                stroke = if (model.allReady) M3.SUCCESS_STROKE else M3.WARNING_STROKE,
+            )
+            populateTwoColumnGrid(
+                permissionsGrid,
+                model.permissions.map { M3.permissionButton(context, it) },
+                rowGapDp = 8,
+            )
+            permissionsCard.visibility = VISIBLE
+        } else {
+            permissionsCard.visibility = GONE
+        }
+        requestLayout()
+    }
+
+    // Keep the button centered in the open canvas and expand smoothly on shorter screens.
     override fun onMeasure(widthSpec: Int, heightSpec: Int) {
         super.onMeasure(widthSpec, heightSpec)
+        val topH = topBar.measuredHeight + if (modeRow.visibility == VISIBLE) modeRow.measuredHeight + context.dp(4) else 0
+        val bottomCardsH =
+            (if (permissionsCard.visibility == VISIBLE) permissionsCard.measuredHeight + context.dp(16) else context.dp(16)) +
+            (if (actionsCard.visibility == VISIBLE) actionsCard.measuredHeight + context.dp(12) else 0)
+        val statusH = if (access == null && statusRow.visibility != GONE) statusRow.measuredHeight + context.dp(10) else 0
         val required = (access?.measuredHeight ?: control.measuredHeight) +
-            (if (access == null) status.measuredHeight else 0) + footer.measuredHeight + context.dp(96)
+            topH + statusH + bottomCardsH + context.dp(24)
         if (measuredHeight < required) super.onMeasure(widthSpec, MeasureSpec.makeMeasureSpec(required, MeasureSpec.EXACTLY))
     }
 
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
         super.onLayout(changed, l, t, r, b)
+        val bottomEdge = height - context.dp(16)
         access?.let {
-            // Center the visible artwork and controls between the menu and footer.
-            // The top 52dp of Joy's illustration is just the glow.
-            val top = (menu.bottom + footer.top - it.height - context.dp(52)) / 2
+            val top = (topBar.bottom + bottomEdge - it.height - context.dp(32)) / 2
             it.offsetTopAndBottom(top - it.top)
             return
         }
-        val room = footer.top - status.measuredHeight - context.dp(32)
-        control.offsetTopAndBottom(minOf(0, room - control.bottom))
-        status.offsetTopAndBottom(control.bottom + context.dp(16) - status.top)
+        if (modeRow.visibility == VISIBLE) {
+            modeRow.offsetTopAndBottom(topBar.bottom + context.dp(4) - modeRow.top)
+        }
+        var upperBoundOfCards = bottomEdge
+        if (permissionsCard.visibility == VISIBLE) {
+            val targetPermsTop = bottomEdge - permissionsCard.height
+            permissionsCard.offsetTopAndBottom(targetPermsTop - permissionsCard.top)
+            upperBoundOfCards = permissionsCard.top - context.dp(12)
+        }
+        if (actionsCard.visibility == VISIBLE) {
+            val targetActionsTop = upperBoundOfCards - actionsCard.height
+            actionsCard.offsetTopAndBottom(targetActionsTop - actionsCard.top)
+            upperBoundOfCards = actionsCard.top - context.dp(12)
+        }
+        val topBound = (if (modeRow.visibility == VISIBLE) modeRow.bottom else topBar.bottom) + context.dp(8)
+        val statusH = if (statusRow.visibility != GONE) statusRow.measuredHeight + context.dp(8) else 0
+        val groupHeight = control.height + statusH
+        val targetControlTop = (topBound + (upperBoundOfCards - topBound - groupHeight) / 2).coerceAtLeast(topBound)
+        control.offsetTopAndBottom(targetControlTop - control.top)
+        statusRow.offsetTopAndBottom(control.bottom + context.dp(6) - statusRow.top)
     }
 
     fun showAccount(signing: Boolean, finishing: Boolean, canResume: Boolean, error: String?, switch: () -> Unit) {
         control.visibility = GONE
-        status.visibility = GONE
+        statusRow.visibility = GONE
+        actionsCard.visibility = GONE
+        permissionsCard.visibility = GONE
+        modeRow.visibility = GONE
+        headerIcon.visibility = GONE
+        headerTitle.visibility = GONE
         menu.visibility = if (signing) INVISIBLE else VISIBLE
         val panel = access ?: SkydiveAccessView(context, switch).also {
             access = it
@@ -560,21 +824,29 @@ internal class HomeView(context: Context, start: () -> Unit, options: (View) -> 
         button.isEnabled = live || !pending
         button.isLongClickable = !live && !pending
         menu.visibility = if (pending) INVISIBLE else VISIBLE
+        if (pending || live) {
+            actionsCard.visibility = GONE
+            permissionsCard.visibility = GONE
+            modeRow.visibility = GONE
+            statusDot.visibility = GONE
+        }
         if (addWidget != null && !live && !pending && message.isEmpty()) {
-            status.setText(R.string.add_widget)
-            status.setTextColor(0xff67b3ff.toInt())
-            status.minimumHeight = context.dp(48)
-            status.setOnClickListener { addWidget() }
-            status.isFocusable = true
-            status.visibility = VISIBLE
+            statusText.setText(R.string.add_widget)
+            statusText.setTextColor(M3.PRIMARY)
+            statusText.minimumHeight = context.dp(40)
+            statusText.setOnClickListener { addWidget() }
+            statusText.isClickable = true
+            statusText.isFocusable = true
+            statusDot.visibility = GONE
+            statusRow.visibility = VISIBLE
         } else {
-            status.setOnClickListener(null)
-            status.isClickable = false
-            status.isFocusable = false
-            status.minimumHeight = 0
-            status.setTextColor(muted)
-            status.text = message
-            status.visibility = if (message.isEmpty()) GONE else VISIBLE
+            statusText.setOnClickListener(null)
+            statusText.isClickable = false
+            statusText.isFocusable = false
+            statusText.minimumHeight = 0
+            statusText.setTextColor(if (statusBound) M3.ON_SURFACE_VARIANT else muted)
+            statusText.text = message
+            statusRow.visibility = if (message.isEmpty()) GONE else VISIBLE
         }
     }
 }

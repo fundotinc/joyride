@@ -34,6 +34,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import rikka.shizuku.Shizuku
 import java.net.UnknownHostException
 
 class MainActivity : ComponentActivity() {
@@ -43,11 +44,57 @@ class MainActivity : ComponentActivity() {
     }
     private enum class Page { WELCOME, SIGN_IN, ACCESS, HOME }
     private val login by lazy { ChatLogin(applicationContext) }
+    private val providerPrefs by lazy { ProviderPreferences(applicationContext) }
+    private val geminiStore by lazy { GeminiStore(applicationContext) }
+    private val adbStore by lazy { AdbStore(applicationContext) }
     private val setup by lazy { getSharedPreferences("setup", MODE_PRIVATE) }
     private val live get() = SkydiveForeground.active != null
     private val connected get() = SkydiveWindows.instance != null
     private val controls by lazy { ComponentName(this, SkydiveWindows::class.java) }
     private val accessGuide = AccessGuide.current()
+    private val usingGemini get() = providerPrefs.provider == AiProvider.GEMINI
+    private val usingAdb get() = providerPrefs.controlMode == ControlMode.ADB
+    private val accountReady get() = if (usingGemini) geminiStore.configured else login.signedIn
+    private val adbApproved get() = adbStore.userApproved && ShizukuAdbBridge.hasPermission()
+    private val controlsReady get() = if (usingAdb) adbApproved else controlsEnabled
+    private var adbDialogRefresher: (() -> Unit)? = null
+    private val shizukuPermissionListener = Shizuku.OnRequestPermissionResultListener { code, result ->
+        if (code != ShizukuAdbBridge.REQUEST_PERMISSION_CODE) return@OnRequestPermissionResultListener
+        main.post {
+            adbDialogRefresher?.invoke()
+            if (result == PackageManager.PERMISSION_GRANTED) {
+                if (adbStore.userApproved) providerPrefs.controlMode = ControlMode.ADB
+                if (pendingStart && usingAdb && !live) {
+                    message = ""
+                    requestVoicePermissions()
+                } else {
+                    refresh()
+                }
+            } else {
+                pendingStart = false
+                message = getString(R.string.shizuku_status_denied)
+                Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+                refresh()
+            }
+        }
+    }
+    private val shizukuBinderReceived = Shizuku.OnBinderReceivedListener {
+        main.post {
+            adbDialogRefresher?.invoke()
+            refresh()
+        }
+    }
+    private val shizukuBinderDead = Shizuku.OnBinderDeadListener {
+        main.post {
+            adbDialogRefresher?.invoke()
+            if (pendingStart && usingAdb) {
+                pendingStart = false
+                message = getString(R.string.shizuku_status_not_running)
+                Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+            }
+            refresh()
+        }
+    }
     // A service can still be enabled while Android is rebinding it after an update.
     private val controlsEnabled get() = connected || isServiceEnabled(contentResolver, controls)
     private val controlsWait = ControlsWait()
@@ -66,11 +113,15 @@ class MainActivity : ComponentActivity() {
     private var widgetStart = false
     private var offerWidget = false
     private var pendingStart = false
+    private var pendingTask = ""
+    private var lastGeminiTask = ""
     private var popup: PopupMenu? = null
     private var dialog: AlertDialog? = null
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
+        ShizukuAdbBridge.addPermissionListener(shizukuPermissionListener)
+        ShizukuAdbBridge.addBinderListeners(shizukuBinderReceived, shizukuBinderDead)
         container = ScrollView(this).apply {
             isFillViewport = true
             isVerticalScrollBarEnabled = false
@@ -92,12 +143,13 @@ class MainActivity : ComponentActivity() {
         controlsWait.deadline = state?.getLong("controlsDeadline") ?: 0L
         accessDenied = state?.getBoolean("accessDenied") == true
         widgetStart = state?.getBoolean("widgetStart") ?: isWidgetStart(intent)
+        pendingTask = state?.getString("pendingTask").orEmpty()
         val saved = state?.getString("page")?.let(Page::valueOf)
         show(when {
             live -> Page.HOME
             saved != null -> saved
             !setup.getBoolean("welcomed", false) -> Page.WELCOME
-            !login.signedIn -> Page.SIGN_IN
+            !accountReady -> Page.SIGN_IN
             !setup.getBoolean("finished", false) -> Page.ACCESS
             else -> Page.HOME
         })
@@ -112,6 +164,7 @@ class MainActivity : ComponentActivity() {
         out.putBoolean("accessDenied", accessDenied)
         out.putBoolean("widgetStart", widgetStart)
         out.putBoolean("pendingStart", pendingStart)
+        out.putString("pendingTask", pendingTask)
         out.putLong("controlsDeadline", controlsWait.deadline)
     }
 
@@ -170,6 +223,13 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun refresh() {
+        // Never carry over ChatGPT access-denial or OAuth state once the user chooses Gemini API.
+        if (usingGemini) {
+            denialPending = false
+            accessDenied = false
+            awaitingLogin = false
+            signInError = null
+        }
         if (page == Page.HOME && denialPending && !live) {
             denialPending = false
             accessDenied = true
@@ -180,36 +240,79 @@ class MainActivity : ComponentActivity() {
             signInError = null
             offerWidget = false
         }
-        if (page == Page.SIGN_IN && awaitingLogin && login.signedIn) {
+        if (page == Page.SIGN_IN && !usingGemini && awaitingLogin && login.signedIn) {
             awaitingLogin = false
             return show(Page.ACCESS)
         }
-        if ((page == Page.ACCESS || page == Page.HOME) && !login.signedIn && !live) {
+        if (page == Page.SIGN_IN && usingGemini && geminiStore.configured) {
+            return show(Page.ACCESS)
+        }
+        if ((page == Page.ACCESS || page == Page.HOME) && !accountReady && !live) {
             pendingStart = false
             controlsWait.deadline = 0L
             return show(Page.SIGN_IN)
         }
-        if (page == Page.ACCESS && (accessStep != AccessStep.INTRO || pendingStart) && controlsEnabled) return finishSetup()
+        if (page == Page.ACCESS && (accessStep != AccessStep.INTRO || pendingStart) && controlsReady) return finishSetup()
         when (val view = current) {
             is SetupView -> if (page == Page.SIGN_IN) {
-                val title = "I'm powered by ChatGPT"
-                if (finishingLogin) view.show(title, getString(R.string.sharing_notice), "Finishing sign-in…", busy = true)
-                else if (signing) view.show(title, "Finish sign-in in your browser, then return here.",
-                    if (browserUrl == null) "Opening sign-in…" else "Continue sign-in", busy = browserUrl == null)
-                else view.show(title,
-                    signInError ?: getString(R.string.sharing_notice),
-                    if (login.signedIn) "Continue" else "Sign in with ChatGPT")
+                view.setAlternateAction(
+                    if (usingGemini) getString(R.string.provider_chatgpt)
+                    else getString(R.string.use_gemini_instead)
+                ) {
+                    if (usingGemini) {
+                        providerPrefs.provider = AiProvider.CHATGPT
+                        refresh()
+                    } else {
+                        dialog = ProviderDialogs.showGeminiSetup(this, providerPrefs, geminiStore) {
+                            accessDenied = false
+                            awaitingLogin = false
+                            denialPending = false
+                            if (geminiStore.configured && providerPrefs.provider == AiProvider.GEMINI) show(Page.ACCESS)
+                            else refresh()
+                        }
+                    }
+                }
+                if (usingGemini) {
+                    view.show(
+                        "I'm powered by Gemini",
+                        getString(
+                            if (geminiStore.configured) R.string.gemini_configured_notice
+                            else R.string.gemini_missing_config
+                        ),
+                        if (geminiStore.configured) "Continue" else getString(R.string.gemini_setup_title),
+                    )
+                } else {
+                    val title = "I'm powered by ChatGPT"
+                    if (finishingLogin) view.show(title, getString(R.string.sharing_notice), "Finishing sign-in…", busy = true)
+                    else if (signing) view.show(title, "Finish sign-in in your browser, then return here.",
+                        if (browserUrl == null) "Opening sign-in…" else "Continue sign-in", busy = browserUrl == null)
+                    else view.show(title,
+                        signInError ?: getString(R.string.sharing_notice),
+                        if (login.signedIn) "Continue" else "Sign in with ChatGPT")
+                }
             } else {
+                view.setAlternateAction(getString(R.string.use_adb_instead)) {
+                    dialog = ProviderDialogs.showAdbSetup(
+                        this, providerPrefs, adbStore,
+                        onRequestShizukuPermission = { requestShizukuPermission() },
+                        onRequestNotifications = { requestNotificationPermission() },
+                        onBindAdbRefresher = { adbDialogRefresher = it },
+                    ) {
+                        if (usingAdb && adbApproved) finishSetup()
+                        else refresh()
+                    }
+                }
                 val title = "I can use any app you ask me to"
                 val controls = getString(R.string.controls_name)
-                if (controlsEnabled) view.show(title, "You can turn off $controls in Accessibility at any time.", "Continue")
+                if (usingAdb && adbApproved) view.show(title, getString(R.string.adb_configured_notice), "Continue")
+                else if (controlsEnabled) view.show(title, "You can turn off $controls in Accessibility at any time.", "Continue")
                 else if (accessStep != AccessStep.INTRO)
                     view.showAccessHelp(accessStep == AccessStep.RETRY, ::openAppInfo, ::showAccessGuide, accessGuide)
                 else view.show(title, getString(R.string.enable_controls, controls),
                     "Enable app access", canSkip = true)
             }
             is HomeView -> {
-                if ((accessDenied || awaitingLogin) && !live) {
+                if (!usingGemini && (accessDenied || awaitingLogin) && !live) {
                     if (signing || (accessDenied && (!awaitingLogin || signInError != null))) {
                         return view.showAccount(signing, finishingLogin, browserUrl != null, signInError, ::signIn)
                     }
@@ -217,7 +320,7 @@ class MainActivity : ComponentActivity() {
                     awaitingLogin = false
                     accessDenied = false
                 }
-                if (controlsWait.deadline != 0L && visible.value === this) {
+                if (!usingAdb && controlsWait.deadline != 0L && visible.value === this) {
                     main.removeCallbacks(reconnectTimeout)
                     when (controlsWait.advance(SystemClock.uptimeMillis(), connected, controlsEnabled)) {
                         ControlsWait.Result.ENABLE -> return show(Page.ACCESS)
@@ -233,8 +336,26 @@ class MainActivity : ComponentActivity() {
                 if (!widgetStart && !live && !pendingStart && message.isEmpty() && visible.value === this) {
                     offerWidget = offerWidget || StartWidget.takeOffer(this, setup)
                 }
-                val status = if (controlsWait.deadline != 0L) getString(R.string.controls_wait) else message
+                val homeStatus = buildHomeStatus()
+                val speedLabel = if (usingGemini) {
+                    when (providerPrefs.geminiPerformanceMode) {
+                        GeminiPerformanceMode.REGULAR -> " · Regular"
+                        GeminiPerformanceMode.SPEED, GeminiPerformanceMode.AUTO -> " · Speed"
+                    }
+                } else ""
+                val idleHint = when {
+                    !homeStatus.allReady -> getString(R.string.home_missing_perms_hint)
+                    usingAdb -> getString(R.string.home_ready_adb_short) + speedLabel
+                    else -> getString(R.string.home_ready_short) + speedLabel
+                }
+                val status = when {
+                    controlsWait.deadline != 0L -> getString(R.string.controls_wait)
+                    message.isNotEmpty() -> message
+                    !live && !pendingStart && !offerWidget -> idleHint
+                    else -> ""
+                }
                 view.show(live, pendingStart, status, if (offerWidget) ::addWidget else null)
+                view.bindStatus(homeStatus, showControls = !live && !pendingStart)
             }
         }
     }
@@ -265,7 +386,18 @@ class MainActivity : ComponentActivity() {
 
     private fun signIn() {
         val switching = page == Page.HOME
-        if (!switching && login.signedIn) return show(Page.ACCESS)
+        if (usingGemini) {
+            if (geminiStore.configured && !switching) return show(Page.ACCESS)
+            dialog = ProviderDialogs.showGeminiSetup(this, providerPrefs, geminiStore) {
+                accessDenied = false
+                awaitingLogin = false
+                denialPending = false
+                if (geminiStore.configured && providerPrefs.provider == AiProvider.GEMINI) show(Page.ACCESS)
+                else refresh()
+            }
+            return
+        }
+        if (!switching && accountReady) return show(Page.ACCESS)
         awaitingLogin = true
         if (signing) {
             try {
@@ -341,7 +473,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun enableAccess() {
-        if (controlsEnabled) return finishSetup()
+        if (controlsReady) return finishSetup()
         try {
             // Stock Settings scrolls to and highlights this preference. Other Settings apps can ignore it.
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
@@ -402,10 +534,10 @@ class MainActivity : ComponentActivity() {
 
     private fun options(anchor: View) {
         if (pendingStart || signing || popup != null) return
-        val options = PopupMenu(this, anchor, Gravity.END, 0, R.style.InstantPopupMenu)
         val session = SkydiveForeground.active
         if (session != null) {
             val current = session.muted ?: return
+            val options = PopupMenu(ContextThemeWrapper(this, R.style.PopupMenuTheme), anchor, Gravity.END, 0, R.style.InstantPopupMenu)
             options.menu.add(if (current) R.string.unmute_microphone else R.string.mute_microphone).setOnMenuItemClickListener {
                 session.setMicrophoneMuted(!current)
                 true
@@ -414,53 +546,339 @@ class MainActivity : ComponentActivity() {
             popup = options
             return options.show()
         }
-        options.menu.add(R.string.add_widget).setOnMenuItemClickListener {
-            addWidget()
-            true
+        // Open App settings directly — Home already holds Widget, Quick Settings, Replay Setup,
+        // AI Provider, Control Method, Voice Pass, and Permissions (no duplicate popup entries).
+        dialog = ProviderDialogs.showAppSettingsDialog(
+            activity = this,
+            prefs = providerPrefs,
+            onSignOut = ::signOut,
+            onChanged = { refresh() },
+        )
+    }
+
+    private fun signOut() {
+        accessDenied = false
+        awaitingLogin = false
+        denialPending = false
+        if (usingGemini) {
+            geminiStore.clear()
+            // Stay on Gemini mode so clearing the key asks for a Gemini key rather than OpenAI sign-in.
+        } else {
+            login.signOut()
         }
-        options.menu.add(R.string.add_tile).setOnMenuItemClickListener {
-            addTile()
-            true
-        }
-        if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) {
-            options.menu.add(R.string.replay_setup).setOnMenuItemClickListener {
-                unwrapped = false
-                show(Page.WELCOME)
-                true
+        setup.edit().remove("finished").apply()
+        message = ""
+        show(Page.SIGN_IN)
+    }
+
+    private fun buildHomeStatus(): HomeStatusModel {
+        val micGranted = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        val overlayGranted = Settings.canDrawOverlays(this)
+        val notifGranted = Build.VERSION.SDK_INT < 33 ||
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        val items = mutableListOf<PermissionItem>()
+
+        if (usingAdb) {
+            val shizukuGranted = ShizukuAdbBridge.hasPermission()
+            val shizukuRunning = ShizukuAdbBridge.isRunning()
+            val shizukuReady = shizukuGranted && adbStore.userApproved
+            items += PermissionItem(
+                id = "shizuku",
+                label = getString(R.string.perm_shizuku),
+                badge = when {
+                    shizukuReady -> getString(R.string.perm_state_granted)
+                    shizukuGranted -> getString(R.string.perm_state_confirm)
+                    shizukuRunning -> getString(R.string.perm_state_allow)
+                    else -> getString(R.string.perm_state_open)
+                },
+                description = getString(R.string.perm_shizuku_desc),
+                granted = shizukuReady,
+            ) {
+                when {
+                    shizukuGranted && !adbStore.userApproved -> openAdbSetupDialog()
+                    shizukuRunning && !ShizukuAdbBridge.isPreV11() -> requestShizukuPermission()
+                    else -> openAdbSetupDialog()
+                }
+            }
+            items += PermissionItem(
+                id = "overlay",
+                label = getString(R.string.perm_overlay),
+                badge = getString(if (overlayGranted) R.string.perm_state_granted else R.string.perm_state_allow),
+                description = getString(R.string.perm_overlay_desc),
+                granted = overlayGranted,
+            ) {
+                ProviderDialogs.openOverlaySettings(this)
+            }
+            if (Build.VERSION.SDK_INT >= 33) {
+                items += PermissionItem(
+                    id = "notifications",
+                    label = getString(R.string.perm_notifications),
+                    badge = getString(if (notifGranted) R.string.perm_state_granted else R.string.perm_state_allow),
+                    description = getString(R.string.perm_notifications_desc),
+                    granted = notifGranted,
+                ) {
+                    requestNotificationPermission()
+                }
+            }
+        } else {
+            items += PermissionItem(
+                id = "accessibility",
+                label = getString(R.string.perm_accessibility),
+                badge = getString(if (controlsEnabled) R.string.perm_state_granted else R.string.perm_state_allow),
+                description = getString(R.string.perm_accessibility_desc),
+                granted = controlsEnabled,
+            ) {
+                enableAccess()
             }
         }
-        if (!accessDenied) options.menu.add(R.string.switch_account).setOnMenuItemClickListener {
-            signIn()
-            true
+
+        items += PermissionItem(
+            id = "microphone",
+            label = getString(R.string.perm_microphone),
+            badge = getString(if (micGranted) R.string.perm_state_granted else R.string.perm_state_allow),
+            description = getString(R.string.perm_microphone_desc),
+            granted = micGranted,
+        ) {
+            requestMicrophonePermission()
         }
-        options.menu.add(R.string.sign_out).setOnMenuItemClickListener {
-            accessDenied = false
-            awaitingLogin = false
-            login.signOut()
-            setup.edit().remove("finished").apply()
+
+        val quickActions = mutableListOf(
+            QuickActionItem(
+                iconRes = R.drawable.ic_home_widget,
+                title = getString(R.string.qa_widget_title),
+                subtitle = getString(R.string.qa_widget_sub),
+                onClick = ::addWidget,
+            ),
+            QuickActionItem(
+                iconRes = R.drawable.ic_tune,
+                title = getString(R.string.qa_tile_title),
+                subtitle = getString(R.string.qa_tile_sub),
+                onClick = ::addTile,
+            ),
+        )
+        if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) {
+            quickActions += QuickActionItem(
+                iconRes = R.drawable.ic_replay,
+                title = getString(R.string.qa_replay_title),
+                subtitle = getString(R.string.qa_replay_sub),
+                onClick = {
+                    unwrapped = false
+                    show(Page.WELCOME)
+                },
+            )
+        } else if (!accessDenied && !usingGemini) {
+            quickActions += QuickActionItem(
+                iconRes = R.drawable.ic_switch_account,
+                title = getString(R.string.qa_switch_title),
+                subtitle = getString(R.string.qa_switch_sub),
+                onClick = ::signIn,
+            )
+        }
+        quickActions += QuickActionItem(
+            iconRes = R.drawable.ic_mic_key,
+            title = getString(R.string.qa_voice_pass_title),
+            subtitle = getString(R.string.qa_voice_pass_sub),
+            onClick = {
+                dialog = ProviderDialogs.showVoicePassphraseDialog(this) {
+                    refresh()
+                }
+            },
+        )
+
+        val readyCount = items.count { it.granted }
+        val allReady = readyCount == items.size
+        val controlReady = if (usingAdb) adbApproved else controlsEnabled
+        return HomeStatusModel(
+            headerTitle = getString(if (usingGemini) R.string.header_gemini_title else R.string.header_chatgpt_title),
+            headerIconRes = R.drawable.ic_sparkle,
+            headerIconTint = if (usingGemini) null else 0xff7bd99a.toInt(),
+            providerLabel = getString(if (usingGemini) R.string.chip_gemini else R.string.chip_chatgpt),
+            providerSub = getString(R.string.mode_sub_provider),
+            providerIconRes = R.drawable.ic_sparkle,
+            providerIconTint = if (usingGemini) null else 0xff7bd99a.toInt(),
+            controlLabel = getString(if (usingAdb) R.string.chip_shizuku else R.string.chip_accessibility),
+            controlSub = getString(R.string.mode_sub_control),
+            controlIconRes = if (usingAdb) R.drawable.ic_android_head else R.drawable.ic_accessibility_person,
+            controlIconTint = if (controlReady) M3.SUCCESS else M3.WARNING,
+            controlReady = controlReady,
+            quickActions = quickActions,
+            quickActionsSummary = getString(R.string.quick_actions_count, quickActions.size),
+            permissions = items,
+            permissionsSummary = if (allReady) getString(R.string.permissions_all_ready)
+                else getString(R.string.permissions_count, readyCount, items.size),
+            allReady = allReady,
+            onProviderTap = {
+                dialog = ProviderDialogs.showProviderPicker(this, providerPrefs, geminiStore) {
+                    accessDenied = false
+                    message = ""
+                    refresh()
+                }
+            },
+            onControlTap = {
+                dialog = ProviderDialogs.showControlPicker(
+                    this, providerPrefs, adbStore,
+                    onRequestShizukuPermission = { requestShizukuPermission() },
+                    onRequestNotifications = { requestNotificationPermission() },
+                    onBindAdbRefresher = { adbDialogRefresher = it },
+                ) {
+                    message = ""
+                    refresh()
+                }
+            },
+            onSignOutTap = ::signOut,
+        )
+    }
+
+    private fun openAdbSetupDialog() {
+        dialog = ProviderDialogs.showAdbSetup(
+            this, providerPrefs, adbStore,
+            onRequestShizukuPermission = { requestShizukuPermission() },
+            onRequestNotifications = { requestNotificationPermission() },
+            onBindAdbRefresher = { adbDialogRefresher = it },
+        ) {
             message = ""
-            show(Page.SIGN_IN)
-            true
+            refresh()
         }
-        options.setOnDismissListener { popup = null }
-        popup = options
-        options.show()
+    }
+
+    private fun requestMicrophonePermission() {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            refresh()
+            return
+        }
+        val askedBefore = setup.getBoolean("asked_mic", false)
+        if (askedBefore && !shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)) {
+            openAppInfo()
+        } else {
+            setup.edit().putBoolean("asked_mic", true).apply()
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), MIC_ONLY)
+        }
+    }
+
+    private fun requestNotificationPermission() {
+        if (Build.VERSION.SDK_INT < 33 ||
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        ) {
+            adbDialogRefresher?.invoke()
+            refresh()
+            return
+        }
+        val askedBefore = setup.getBoolean("asked_notif", false)
+        if (askedBefore && !shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS)) {
+            runCatching {
+                startActivity(
+                    Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                        .putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                )
+            }.onFailure {
+                Toast.makeText(this, R.string.perm_notifications_unavailable, Toast.LENGTH_LONG).show()
+            }
+        } else {
+            setup.edit().putBoolean("asked_notif", true).apply()
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), NOTIFICATIONS)
+        }
     }
 
     private fun startVoice() {
         if (page != Page.HOME || accessDenied || signing || live || pendingStart) return
         offerWidget = false
         message = ""
-        if (!login.signedIn) return show(Page.SIGN_IN)
+        if (!accountReady) return show(Page.SIGN_IN)
+        pendingTask = ""
+        beginControlCheck()
+    }
+
+    private fun requestShizukuPermission() {
+        if (!ShizukuAdbBridge.requestPermission()) {
+            val status = ShizukuAdbBridge.status(this, adbStore.userApproved)
+            message = ProviderDialogs.formatShizukuStatus(this, status)
+            Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+            refresh()
+        }
+    }
+
+    private fun beginControlCheck() {
+        if (usingAdb) {
+            val status = ShizukuAdbBridge.status(this, adbStore.userApproved)
+            android.util.Log.i("Joyride", "ADB start check: $status · ${ShizukuAdbBridge.diagnostics(this, adbStore.userApproved)}")
+            when (status) {
+                ShizukuStatus.READY -> {
+                    pendingStart = true
+                    message = ""
+                    requestVoicePermissions()
+                }
+                ShizukuStatus.NEEDS_PERMISSION -> {
+                    pendingStart = true
+                    message = getString(R.string.shizuku_status_needs_permission)
+                    refresh()
+                    requestShizukuPermission()
+                }
+                else -> {
+                    pendingStart = false
+                    message = ProviderDialogs.formatShizukuStatus(this, status)
+                    Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+                    refresh()
+                }
+            }
+            return
+        }
         pendingStart = true
         controlsWait.begin(SystemClock.uptimeMillis())
         refresh()
     }
 
     private fun requestVoicePermissions() {
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
-            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), MICROPHONE)
-        else share()
+        val needed = mutableListOf<String>()
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            needed.add(Manifest.permission.RECORD_AUDIO)
+        }
+        if (usingAdb && Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            needed.add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        if (needed.isNotEmpty()) {
+            requestPermissions(needed.toTypedArray(), MICROPHONE)
+        } else if (usingGemini && !usingAdb) {
+            val axMode = providerPrefs.accessibilityPerception
+            val canAxShot = SkydiveWindows.instance?.canTakeScreenshot() == true
+            if (axMode == AccessibilityPerceptionMode.UI_TREE || canAxShot) {
+                // Default UI_TREE mode (or active canTakeScreenshot) skips MediaProjection prompt completely.
+                startSessionService(null)
+            } else {
+                // Accessibility service hasn't picked up canTakeScreenshot yet — use MediaProjection fallback
+                // and remind the user they can toggle Accessibility OFF/ON later to skip the prompt.
+                Toast.makeText(
+                    this,
+                    "Toggle Joyride Plus Controls OFF & ON in Accessibility to skip screen-capture prompt.",
+                    Toast.LENGTH_LONG,
+                ).show()
+                share()
+            }
+        } else {
+            share()
+        }
+    }
+
+    private fun startSessionService(projection: Intent?) {
+        pendingStart = false
+        val readyToControl = if (usingAdb) adbApproved else connected
+        if (accountReady && !live) {
+            if (!readyToControl) {
+                message = if (usingAdb) getString(R.string.adb_permission_missing)
+                    else getString(R.string.controls_timeout)
+                Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+            } else {
+                val intent = Intent(this, SkydiveForeground::class.java)
+                    .putExtra("task", "")
+                    .putExtra("provider", providerPrefs.provider.name)
+                    .putExtra("control_mode", providerPrefs.controlMode.name)
+                if (projection != null) intent.putExtra("projection", projection)
+                startForegroundService(intent)
+            }
+        }
+        pendingTask = ""
+        refresh()
     }
 
     private fun share() {
@@ -475,9 +893,20 @@ class MainActivity : ComponentActivity() {
 
     override fun onRequestPermissionsResult(code: Int, names: Array<String>, grants: IntArray) {
         super.onRequestPermissionsResult(code, names, grants)
+        if (code == MIC_ONLY || code == NOTIFICATIONS) {
+            adbDialogRefresher?.invoke()
+            refresh()
+            return
+        }
         if (code != MICROPHONE || !pendingStart) return
-        if (grants.firstOrNull() == PackageManager.PERMISSION_GRANTED) share()
-        else {
+        val micGranted = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (micGranted) {
+            if (usingGemini && !usingAdb &&
+                (providerPrefs.accessibilityPerception == AccessibilityPerceptionMode.UI_TREE ||
+                    SkydiveWindows.instance?.canTakeScreenshot() == true)
+            ) startSessionService(null)
+            else share()
+        } else {
             pendingStart = false
             message = "Allow microphone access to start a voice session."
             refresh()
@@ -487,13 +916,17 @@ class MainActivity : ComponentActivity() {
     override fun onActivityResult(code: Int, result: Int, data: Intent?) {
         super.onActivityResult(code, result, data)
         if (code != SCREEN || !pendingStart) return
-        pendingStart = false
-        if (result == RESULT_OK && data != null && login.signedIn && !live) {
-            if (!connected) message = getString(R.string.controls_timeout)
-            else startForegroundService(Intent(this, SkydiveForeground::class.java)
-                .putExtra("projection", data).putExtra("task", ""))
+        if (result == RESULT_OK && data != null) {
+            startSessionService(data)
+        } else {
+            pendingStart = false
+            pendingTask = ""
+            if (usingGemini) {
+                message = getString(R.string.screen_capture_cancelled)
+                Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+            }
+            refresh()
         }
-        refresh()
     }
 
     // Only the private widget alias may request Start. Recents and ordinary launches just open the UI.
@@ -527,6 +960,8 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        ShizukuAdbBridge.removePermissionListener(shizukuPermissionListener)
+        ShizukuAdbBridge.removeBinderListeners(shizukuBinderReceived, shizukuBinderDead)
         dialog?.dismiss()
         super.onDestroy()
     }
@@ -539,6 +974,8 @@ class MainActivity : ComponentActivity() {
 
         private const val MICROPHONE = 1
         private const val SCREEN = 2
+        private const val MIC_ONLY = 3
+        private const val NOTIFICATIONS = 4
         private val visible = MutableStateFlow<MainActivity?>(null)
         private val loginScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("ChatGPT sign-in"))
         private const val RETURN_TIMEOUT_MS = 180_000L

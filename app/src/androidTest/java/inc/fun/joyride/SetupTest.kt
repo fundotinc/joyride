@@ -95,13 +95,10 @@ class SetupTest {
             val welcome = WelcomeView(context, false) {}
             val signIn = SetupView(context, false, {}, {}, {}).apply { show("ChatGPT", "", "Sign in with ChatGPT") }
             val access = SetupView(context, true, {}, {}, {}).apply { show("Apps", "", "Enable app access", true) }
-            val home = HomeView(context, {}, {}, {})
             val next = welcome.footer("Next")
             assertEquals(height - context.dp(24), next.bottom)
             assertEquals(next, signIn.footer("Sign in with ChatGPT"))
             assertEquals(next, access.footer("Skip for now"))
-            assertEquals(welcome.footer("Drag the blue dot to open the package").top,
-                home.footer(context.getString(R.string.home_credit)).top)
         }
     }
 
@@ -153,21 +150,12 @@ class SetupTest {
         }
     }
 
-    @Test fun homeCreditLinksOnlyFunIncToItsProfile() {
+    @Test fun homeOmitsDiscordAndFunIncFooter() {
         InstrumentationRegistry.getInstrumentation().runOnMainSync {
-            var opened: Intent? = null
-            val host = object : ContextWrapper(context) {
-                override fun startActivity(intent: Intent) { opened = intent }
-            }
-            val credit = HomeView(host, {}, {}, {}).descendants().filterIsInstance<TextView>()
-                .single { it.text.toString() == "An experiment by fun.inc\nNot affiliated with OpenAI" }
-            val text = credit.text as Spanned
-            val link = credit.urls.single()
-            assertEquals("fun.inc", text.toString().substring(text.getSpanStart(link), text.getSpanEnd(link)))
-            assertTrue(credit.movementMethod is LinkMovementMethod)
-            link.onClick(credit)
-            assertEquals(Intent.ACTION_VIEW, opened?.action)
-            assertEquals("https://x.com/fundotinc", opened?.dataString)
+            val texts = HomeView(context, {}, {}).descendants().filterIsInstance<TextView>()
+                .map { it.text.toString() }.toList()
+            assertFalse(texts.any { it.contains("Discord") })
+            assertFalse(texts.any { it.contains("fun.inc") })
         }
     }
 
@@ -217,7 +205,7 @@ class SetupTest {
                 assertTrue(eligibility.movementMethod is LinkMovementMethod)
                 assertEquals("https://openai.com/index/meet-skydive/", eligibility.urls.single().url)
                 assertTrue(context.getString(R.string.switch_account) in texts)
-                assertTrue("Join our Discord" in texts)
+                assertFalse("Join our Discord" in texts)
                 assertFalse("Back to home" in texts)
                 assertTrue(home.descendants().none { it is Button && it.text == "Start" && it.parent is View &&
                     (it.parent as View).visibility == View.VISIBLE })
@@ -257,31 +245,23 @@ class SetupTest {
         }
     }
 
-    @Test fun bothShortcutsOpenTheSameMenuBelowMoreOptions() = withSetup(true, true, true) {
+    @Test fun settingsGearAndLongPressOpenAppSettingsDirectly() = withSetup(true, true, true) {
         for (longPress in listOf(false, true)) {
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                 scenario.onActivity { a ->
-                    val anchor = a.controls().single { it.contentDescription == "More options" }
+                    val anchor = a.controls().single { it.contentDescription == context.getString(R.string.app_settings_menu) }
                     if (longPress) assertTrue(a.button("Start").performLongClick())
                     else assertTrue(anchor.performClick())
                 }
                 InstrumentationRegistry.getInstrumentation().waitForIdleSync()
                 scenario.onActivity { a ->
-                    val list = WindowInspector.getGlobalWindowViews().asSequence()
-                        .flatMap { it.descendants() }.filterIsInstance<ListView>().single { it.isShown }
-                    val labels = (0 until list.count).map { (list.getItemAtPosition(it) as MenuItem).title }
-                    assertEquals(listOf("Add Widget to Home", "Add to Quick Settings", "Replay setup",
-                        "Switch account or workspace", "Sign out"), labels)
-                    val anchor = a.controls().single { it.contentDescription == "More options" }
-                    val buttonPosition = IntArray(2).also(anchor::getLocationOnScreen)
-                    val menuPosition = IntArray(2).also(list::getLocationOnScreen)
-                    val gap = menuPosition[1] - buttonPosition[1] - anchor.height
-                    assertTrue("Gap below the options button was $gap px", gap in 0..a.dp(16))
-                    val replay = labels.indexOf("Replay setup")
-                    assertTrue(list.performItemClick(list.getChildAt(replay), replay, list.getItemIdAtPosition(replay)))
-                    assertFalse("The popup should close immediately", list.isAttachedToWindow)
+                    val dialogViews = WindowInspector.getGlobalWindowViews().asSequence()
+                        .flatMap { it.descendants() }.filterIsInstance<TextView>()
+                        .map { it.text.toString() }.toList()
+                    assertTrue(context.getString(R.string.app_settings_title) in dialogViews)
+                    assertTrue(context.getString(R.string.setting_perf_speed) in dialogViews)
+                    assertTrue(context.getString(R.string.sign_out) in dialogViews)
                 }
-                scenario.onActivity { a -> assertTrue(a.controls().any { it is WelcomeView }) }
             }
         }
     }

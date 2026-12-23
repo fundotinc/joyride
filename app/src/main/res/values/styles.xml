@@ -1,14 +1,26 @@
 <resources>
+    <style name="PopupMenuTheme" parent="android:style/Theme.Material">
+        <item name="android:listPreferredItemHeightSmall">44dp</item>
+        <item name="android:listPreferredItemPaddingStart">18dp</item>
+        <item name="android:listPreferredItemPaddingEnd">18dp</item>
+        <item name="android:textColorPrimary">@color/m3_on_surface</item>
+        <item name="android:textSize">14.5sp</item>
+        <item name="android:popupMenuStyle">@style/InstantPopupMenu</item>
+    </style>
     <style name="InstantPopupMenu" parent="android:style/Widget.Material.PopupMenu">
         <item name="android:popupBackground">@drawable/menu_panel</item>
-        <item name="android:popupElevation">0dp</item>
+        <item name="android:popupElevation">10dp</item>
         <item name="android:popupAnimationStyle">@empty</item>
         <item name="android:popupEnterTransition">@empty</item>
         <item name="android:popupExitTransition">@empty</item>
+        <item name="android:textColor">@color/m3_on_surface</item>
+        <item name="android:dropDownVerticalOffset">6dp</item>
     </style>
     <style name="OptionsDialog" parent="android:style/Theme.Material.Dialog.Alert">
         <item name="android:windowBackground">@drawable/dialog_panel</item>
-        <item name="android:colorAccent">#67B3FF</item>
+        <item name="android:colorAccent">@color/m3_primary</item>
+        <item name="android:textColorPrimary">@color/m3_on_surface</item>
+        <item name="android:textColorSecondary">@color/m3_on_surface_variant</item>
     </style>
     <style name="App" parent="android:style/Theme.Material.NoActionBar">
         <item name="android:windowBackground">#000000</item>

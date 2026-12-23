@@ -29,6 +29,10 @@ During a session, Joyride shares your screen and microphone audio with OpenAI. R
 
 Choose **••• → Mute microphone** in Joyride while connecting or during a call. Screen sharing and remote control continue. Choose **Unmute microphone** in the same menu to speak again.
 
+## Optional: Gemini API & ADB control
+
+Joyride also supports the **Gemini API** alongside ChatGPT (Skydive), and an **ADB control** option for a user-approved, authorized device instead of requiring Accessibility access. See [docs/gemini-and-adb.md](docs/gemini-and-adb.md) for setup, security boundaries, and tests.
+
 ## Develop
 
 Use JDK 21, Android SDK 37, Build Tools 37.0.0 or 36.0.0, and Node 24+. Set `JAVA_HOME` and `ANDROID_HOME`.
