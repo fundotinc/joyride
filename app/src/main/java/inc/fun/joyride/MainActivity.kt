@@ -22,9 +22,8 @@ import android.view.*
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.animation.DecelerateInterpolator
 import android.widget.*
-import android.window.OnBackInvokedCallback
-import android.window.OnBackInvokedDispatcher
 import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
 import androidx.browser.auth.AuthTabIntent
 import androidx.browser.customtabs.CustomTabsClient
 import inc.`fun`.joyride.art.*
@@ -53,7 +52,9 @@ class MainActivity : ComponentActivity() {
     private val controlsWait = ControlsWait()
     private val main = Handler(Looper.getMainLooper())
     private val reconnectTimeout = Runnable { refresh() }
-    private val back = OnBackInvokedCallback { goBack() }
+    private val back = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() = goBack()
+    }
     private lateinit var container: ScrollView
     private lateinit var pages: FrameLayout
     private val current get() = pages.getChildAt(pages.childCount - 1)
@@ -145,9 +146,9 @@ class MainActivity : ComponentActivity() {
                 .withEndAction { pages.removeView(intro) }.start()
         }
         container.scrollTo(0, 0)
-        onBackInvokedDispatcher.unregisterOnBackInvokedCallback(back)
-        if (next == Page.SIGN_IN || next == Page.ACCESS)
-            onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, back)
+        back.remove()
+        back.isEnabled = next == Page.SIGN_IN || next == Page.ACCESS
+        onBackPressedDispatcher.addCallback(this, back)
         refresh()
     }
 
@@ -379,6 +380,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun addTile() {
+        if (Build.VERSION.SDK_INT < 33) {
+            Toast.makeText(this, R.string.manual_tile, Toast.LENGTH_LONG).show()
+            return
+        }
         val manager = getSystemService(StatusBarManager::class.java)
         if (manager == null) {
             Toast.makeText(this, R.string.manual_tile, Toast.LENGTH_LONG).show()

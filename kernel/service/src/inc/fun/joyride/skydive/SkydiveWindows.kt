@@ -5,6 +5,8 @@ import android.accessibilityservice.InputMethod
 import android.app.KeyguardManager
 import android.content.Intent
 import android.os.PowerManager
+import android.os.Build
+import androidx.annotation.RequiresApi
 import android.text.InputType
 import android.view.View
 import android.view.WindowManager
@@ -65,6 +67,7 @@ class SkydiveWindows : AccessibilityService() {
 
     internal fun clearBinding() { binding = null }
 
+    @RequiresApi(33)
     override fun onCreateInputMethod() = object : InputMethod(this) {
         override fun onStartInput(attribute: EditorInfo, restarting: Boolean) {
             super.onStartInput(attribute, restarting)
@@ -94,6 +97,7 @@ class SkydiveWindows : AccessibilityService() {
         // A system window must identify itself through its tree, never a stale editor binding.
         if (focused.type != AccessibilityWindowInfo.TYPE_APPLICATION && root == null) return null
         val input = if (root == null) {
+            if (Build.VERSION.SDK_INT < 33) return null
             val bound = binding ?: return null
             val ime = inputMethod ?: return null
             val info = ime.currentInputEditorInfo ?: return null

@@ -48,6 +48,8 @@ class NavigationWindowTest {
         } finally {
             command("cmd statusbar collapse")
             command("input keyevent HOME")
+            // Let Home finish transitioning before the next test launches an activity.
+            ui.waitForIdle(600, 3000)
         }
     }
 }

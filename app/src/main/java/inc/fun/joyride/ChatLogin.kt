@@ -159,7 +159,16 @@ class ChatLogin(context: Context) {
             request.outputStream.use { it.write(body.toByteArray()) }
             val status = request.responseCode
             if (status != 200) throw ExchangeFailed(status)
-            val result = request.inputStream.use { JSONObject(String(it.readNBytes(131072))) }
+            val result = request.inputStream.use { input ->
+                val buffer = ByteArray(131072)
+                var length = 0
+                while (length < buffer.size) {
+                    val count = input.read(buffer, length, buffer.size - length)
+                    if (count < 0) break
+                    length += count
+                }
+                JSONObject(String(buffer, 0, length))
+            }
             val access = ChatCredentials.exchanged(result, refreshing)
             val auth = JSONObject().put("access_token", access.token)
                 .put("account_id", access.accountId)

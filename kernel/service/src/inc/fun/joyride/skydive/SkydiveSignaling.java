@@ -69,8 +69,14 @@ final class SkydiveSignaling implements AutoCloseable {
             if (code != 400 && code != 429) return "";
             if (detail == null) return code == 400 ? "empty" : "";
             try (detail) {
-                byte[] bytes = detail.readNBytes(8192);
-                String body = new String(bytes, StandardCharsets.UTF_8);
+                byte[] bytes = new byte[8192];
+                int length = 0;
+                while (length < bytes.length) {
+                    int count = detail.read(bytes, length, bytes.length - length);
+                    if (count < 0) break;
+                    length += count;
+                }
+                String body = new String(bytes, 0, length, StandardCharsets.UTF_8);
                 if (hasUsageLimit(body)) return "usage_limit";
                 if (code == 429) return "";
                 String message = body.toLowerCase(java.util.Locale.ROOT);
