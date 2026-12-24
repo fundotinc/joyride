@@ -464,6 +464,15 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun share() {
+        val here = display?.displayId ?: Display.DEFAULT_DISPLAY
+        if (here != Display.DEFAULT_DISPLAY) {
+            // The system prompt would share the phone screen instead of this display.
+            pendingStart = false
+            if (!connected) message = getString(R.string.controls_timeout)
+            else if (login.signedIn && !live) startForegroundService(Intent(this, SkydiveForeground::class.java)
+                .putExtra("display", here).putExtra("task", ""))
+            return
+        }
         val manager = getSystemService(MediaProjectionManager::class.java)!!
         val prompt = if (Build.VERSION.SDK_INT >= 34) {
             manager.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
@@ -555,6 +564,12 @@ class MainActivity : ComponentActivity() {
         internal fun skydiveDenied() {
             denialPending = true
             update("")
+        }
+
+        /** Uncover the app below on a display where Home does nothing. Left at the back,
+         * this screen would reappear and block the session once the last app closed. */
+        internal fun leave(display: Int) {
+            visible.value?.takeIf { it.display?.displayId == display }?.finish()
         }
 
         fun update(text: String? = null) {

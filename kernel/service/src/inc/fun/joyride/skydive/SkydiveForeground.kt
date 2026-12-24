@@ -6,22 +6,30 @@ import android.content.*
 import android.content.pm.ServiceInfo
 import android.content.res.Configuration
 import android.graphics.Rect
+import android.hardware.display.DisplayManager
+import android.media.projection.MediaProjection
 import android.os.*
 import android.util.Log
+import android.view.Display
 import android.view.WindowManager
 import android.widget.Toast
+import inc.`fun`.joyride.AppsActivity
 import inc.`fun`.joyride.MainActivity
 import inc.`fun`.joyride.R
 import inc.`fun`.joyride.StartWidget
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONObject
+import org.webrtc.ScreenCapturerAndroid
+import org.webrtc.VideoCapturer
 
 class SkydiveForeground : android.app.Service() {
     companion object {
         private val current = MutableStateFlow<SkydiveForeground?>(null)
         val session = current.asStateFlow()
         val active get() = current.value
+        // Long enough for Joyride to leave the display and reveal the app below.
+        private const val UNCOVER_MS = 700L
     }
     private val main = Handler(Looper.getMainLooper())
     private val timing by lazy { JSONObject(assets.open("skydive/timing.json").bufferedReader()
@@ -32,6 +40,21 @@ class SkydiveForeground : android.app.Service() {
     private val start = SystemClock.elapsedRealtime()
     private lateinit var ax: SkydiveWindows
     private lateinit var screen: Rect
+    // Everything in a session belongs to the display where it was started.
+    internal var display = Display.DEFAULT_DISPLAY
+        private set
+    // Windows and metrics for that display.
+    private lateinit var place: Context
+    private val secondary get() = display != Display.DEFAULT_DISPLAY
+    private val displays by lazy { getSystemService(DisplayManager::class.java)!! }
+    private val displayEvents = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(id: Int) {}
+        override fun onDisplayChanged(id: Int) {
+            if (id != display || !::screen.isInitialized) return
+            if (displays.getDisplay(id)?.state == Display.STATE_OFF) end("Screen locked") else observe()
+        }
+        override fun onDisplayRemoved(id: Int) { if (id == display) end("Display disconnected") }
+    }
     private var controls: SkydiveOverlays? = null
     private var gesture: SkydiveGesture? = null
     private var peer: SkydivePeer? = null
@@ -49,7 +72,10 @@ class SkydiveForeground : android.app.Service() {
     @Volatile var generation = -1L
         private set
     private val locked = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) = end("Screen locked")
+        override fun onReceive(context: Context, intent: Intent) {
+            // This reports the phone screen. A display that stays unlocked can outlast it.
+            if (!ax.staysUnlocked(display)) end("Screen locked")
+        }
     }
     override fun onBind(intent: Intent?) = null
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -58,8 +84,12 @@ class SkydiveForeground : android.app.Service() {
         val projection = intent?.getParcelableExtra("projection", Intent::class.java)
         val task = intent?.getStringExtra("task")
         val access = SkydiveWindows.instance
-        if (access == null || task == null || projection == null) { stopSelf(); return START_NOT_STICKY }
+        val shared = displays.getDisplay(intent?.getIntExtra("display", Display.DEFAULT_DISPLAY) ?: Display.DEFAULT_DISPLAY)
+        // A screenshot session has no projection, so only its microphone can hold the service open.
+        if (access == null || task == null || shared == null ||
+            (projection == null && (shared.displayId == Display.DEFAULT_DISPLAY || task.isNotEmpty()))) { stopSelf(); return START_NOT_STICKY }
         ax = access
+        display = shared.displayId
         ax.dismissEndAlert()
         val manager = getSystemService(NotificationManager::class.java)!!
         manager.createNotificationChannel(NotificationChannel("session", getString(R.string.app_name), NotificationManager.IMPORTANCE_LOW))
@@ -68,7 +98,8 @@ class SkydiveForeground : android.app.Service() {
             .setContentTitle(getString(R.string.session_active)).setContentText("Tap to stop sharing and control")
             .setContentIntent(stop).setOngoing(true).build()
         val audio = if (task.isEmpty()) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0
-        startForeground(1, note, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION or audio)
+        val video = if (projection != null) ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION else 0
+        startForeground(1, note, video or audio)
         microphone = if (task.isEmpty()) SessionMicrophone(
             record = { enabled, applied -> peer?.setRecording(enabled, applied) },
             status = { if (active === this) MainActivity.update(getString(it)) }
@@ -76,19 +107,36 @@ class SkydiveForeground : android.app.Service() {
         current.value = this
         registerReceiver(locked, IntentFilter(Intent.ACTION_SCREEN_OFF), RECEIVER_NOT_EXPORTED)
         try {
-            screen = ax.getSystemService(WindowManager::class.java)!!.maximumWindowMetrics.bounds
-            controls = SkydiveOverlays(ax, timing.getJSONObject("overlay").getLong("announcementMs"))
-            gesture = SkydiveGesture(ax, screen, controls!!, timing.getJSONObject("input").getLong("skydiveHoldMs"))
+            place = if (secondary) ax.createWindowContext(shared,
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY, null) else ax
+            if (secondary) displays.registerDisplayListener(displayEvents, main)
+            screen = place.getSystemService(WindowManager::class.java)!!.maximumWindowMetrics.bounds
+            controls = SkydiveOverlays(ax, place, display, timing.getJSONObject("overlay").getLong("announcementMs"))
+            gesture = SkydiveGesture(ax, screen, controls!!, timing.getJSONObject("input").getLong("skydiveHoldMs"), display)
             MainActivity.update(getString(R.string.connecting))
             StartWidget.refresh(this)
-            check(ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME))
-            peer = SkydivePeer(this, task, projection, captureSize()).also { it.start() }
+            if (secondary) {
+                // Home does nothing on a display without system decorations.
+                MainActivity.leave(display)
+                main.postDelayed({
+                    if (runCatching { ax.target(display) }.getOrNull() == null)
+                        runCatching { AppsActivity.show(ax, display) }
+                }, UNCOVER_MS)
+            } else check(ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME))
+            peer = SkydivePeer(this, task, { capturer(projection, it) }, captureSize()).also { it.start() }
             main.postDelayed(deadline, handshake.toLong())
             main.postDelayed({ end(getString(R.string.pill_timeout), timedOut = true) },
                 transport.getLong("skydiveCallMs"))
         } catch (_: Exception) { end("Could not start screen sharing. Check app control and try again.") }
         return START_NOT_STICKY
     }
+
+    private fun capturer(projection: Intent?, failed: () -> Unit): VideoCapturer =
+        if (projection == null) DisplayCapturer(ax, display, { generation }, failed)
+        else ScreenCapturerAndroid(projection, object : MediaProjection.Callback() {
+            override fun onStop() { main.post { end() } }
+            override fun onCapturedContentResize(width: Int, height: Int) { main.post { observe() } }
+        })
 
     fun connected(voice: Boolean) {
         if (active !== this) return
@@ -110,11 +158,21 @@ class SkydiveForeground : android.app.Service() {
         if (::screen.isInitialized) observe()
     }
 
+    // Closing the last app would otherwise strand the session on a display without a launcher.
+    private val refill = Runnable {
+        if (active === this && runCatching { ax.isEmpty(display) }.getOrDefault(false))
+            runCatching { AppsActivity.show(ax, display) }
+    }
+
     fun observe() {
         if (active !== this) return
-        val bounds = ax.getSystemService(WindowManager::class.java)!!.maximumWindowMetrics.bounds
+        if (secondary) {
+            main.removeCallbacks(refill)
+            if (runCatching { ax.isEmpty(display) }.getOrDefault(false)) main.postDelayed(refill, UNCOVER_MS)
+        }
+        val bounds = place.getSystemService(WindowManager::class.java)!!.maximumWindowMetrics.bounds
         val resized = bounds != screen
-        val next = runCatching { ax.target() }.getOrNull()
+        val next = runCatching { ax.target(display) }.getOrNull()
         if (!resized && target == next) return
         if (resized) {
             // The gesture mapper shares this Rect. Invalidate old coordinates even
@@ -172,8 +230,11 @@ class SkydiveForeground : android.app.Service() {
                 "type_text" -> done(SkydiveEditor.apply(ax, window, p, p.getString("text")))
                 "press_key" -> done(when (p.getString("key").lowercase()) {
                     "back","esc","escape","browser_back","browserback","alt+left" ->
-                        ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
-                    "spotlight" -> {
+                        (!secondary || ax.hasFocus(display)) && ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
+                    "spotlight" -> if (secondary) {
+                        AppsActivity.show(ax, display)
+                        true
+                    } else {
                         val home = packageManager.resolveActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), 0)
                         val pkg = home?.activityInfo?.packageName ?: return done(false)
                         ax.startActivity(Intent(Intent.ACTION_ALL_APPS).setPackage(pkg).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -194,6 +255,7 @@ class SkydiveForeground : android.app.Service() {
         main.removeCallbacksAndMessages(null)
         gesture?.cancel()
         unregisterReceiver(locked)
+        displays.unregisterDisplayListener(displayEvents)
         peer?.close()
         val pillShown = try {
             timedOut && reason != null && controls?.showEndPill(reason) == true
@@ -208,16 +270,17 @@ class SkydiveForeground : android.app.Service() {
             MainActivity.skydiveDenied()
             // We sent the user home for startup. Don't interrupt another app
             // if they moved on while waiting for the server.
-            runCatching {
+            if (!secondary) runCatching {
                 val home = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
                 val launcher = packageManager.resolveActivity(home, 0)?.activityInfo?.packageName
-                if (launcher != null && ax.target()?.app == launcher) {
+                if (launcher != null && ax.target(display)?.app == launcher) {
                     ax.startActivity(Intent(ax, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 }
             }.onFailure { Log.w("Joyride", "Could not return to Joyride") }
         } else MainActivity.update(reason.orEmpty())
         val message = reason ?: "Session ended"
-        if (reason != null && !pillShown && !accessDenied) Toast.makeText(this, reason, Toast.LENGTH_SHORT).show()
+        if (reason != null && !pillShown && (!accessDenied || secondary))
+            Toast.makeText(displays.getDisplay(display)?.takeIf { secondary }?.let(::createDisplayContext) ?: this, reason, Toast.LENGTH_SHORT).show()
         Log.i("Joyride", "$message · $count usable frames · peak $peak in one second")
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()

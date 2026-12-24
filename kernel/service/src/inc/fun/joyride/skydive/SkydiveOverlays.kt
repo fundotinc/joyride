@@ -1,5 +1,6 @@
 package inc.`fun`.joyride.skydive
 
+import android.content.Context
 import android.graphics.*
 import android.graphics.drawable.GradientDrawable
 import android.view.*
@@ -10,9 +11,9 @@ import org.json.JSONObject
 import kotlin.math.roundToInt
 
 /** The cursor, ink and messages never intercept user touches. */
-internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: Long) : AutoCloseable {
-    private val wm = ax.getSystemService(WindowManager::class.java)!!
-    private fun dp(v: Int) = (v * ax.resources.displayMetrics.density).roundToInt()
+internal class SkydiveOverlays(private val ax: SkydiveWindows, private val context: Context, private val display: Int, announcementMs: Long) : AutoCloseable {
+    private val wm = context.getSystemService(WindowManager::class.java)!!
+    private fun dp(v: Int) = (v * context.resources.displayMetrics.density).roundToInt()
     private fun layout(w: Int, h: Int, flags: Int) = WindowManager.LayoutParams(w, h, TYPE_ACCESSIBILITY_OVERLAY,
         FLAG_NOT_FOCUSABLE or FLAG_LAYOUT_IN_SCREEN or flags, PixelFormat.TRANSLUCENT).apply {
         gravity = Gravity.TOP or Gravity.START
@@ -21,10 +22,10 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
     }
     private val topInset = wm.maximumWindowMetrics.windowInsets.getInsetsIgnoringVisibility(
         WindowInsets.Type.statusBars() or WindowInsets.Type.displayCutout()).top
-    private val banner = SkydiveAnnouncement(ax, announcementMs)
-    private val ink = SkydiveInk(ax)
-    private val pointer = SkydivePointer(ax)
-    private val layer = FrameLayout(ax).apply {
+    private val banner = SkydiveAnnouncement(context, announcementMs)
+    private val ink = SkydiveInk(context)
+    private val pointer = SkydivePointer(context)
+    private val layer = FrameLayout(context).apply {
         clipChildren = false
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         addView(ink, MATCH_PARENT, MATCH_PARENT)
@@ -67,11 +68,10 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
 
     fun showEndPill(message: String): Boolean {
         if (SkydiveWindows.instance !== ax || layer.parent == null ||
-            ax.getSystemService(android.app.KeyguardManager::class.java)!!.isKeyguardLocked ||
-            !ax.getSystemService(android.os.PowerManager::class.java)!!.isInteractive) return false
+            !ax.isUsable(display)) return false
         close()
-        val icon = ax.getDrawable(R.drawable.cursor)!!.apply { setBounds(0, 0, dp(18), dp(18)) }
-        val notice = TextView(ax).apply {
+        val icon = context.getDrawable(R.drawable.cursor)!!.apply { setBounds(0, 0, dp(18), dp(18)) }
+        val notice = TextView(context).apply {
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
             background = GradientDrawable().apply {
                 setColor(0xff101014.toInt())

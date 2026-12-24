@@ -1,7 +1,6 @@
 package inc.`fun`.joyride.skydive
 
 import android.content.*
-import android.media.projection.MediaProjection
 import android.os.*
 import android.util.Log
 import inc.`fun`.joyride.ChatLogin
@@ -40,7 +39,7 @@ internal class Description : SdpObserver {
 }
 
 internal class SkydivePeer(private val owner: SkydiveForeground, private val task: String,
-    private val permission: Intent, private var size: Pair<Int, Int>) : AutoCloseable {
+    private val capturer: (failed: () -> Unit) -> VideoCapturer, private var size: Pair<Int, Int>) : AutoCloseable {
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor { Thread(it, "Skydive-WebRTC") }.asCoroutineDispatcher()
     private val scope = CoroutineScope(worker + SupervisorJob())
@@ -55,7 +54,7 @@ internal class SkydivePeer(private val owner: SkydiveForeground, private val tas
     private var audio: AudioSource? = null
     private var mic: AudioTrack? = null
     private var texture: SurfaceTextureHelper? = null
-    private var capture: ScreenCapturerAndroid? = null
+    private var capture: VideoCapturer? = null
     @Volatile private var channel: DataChannel? = null
     @Volatile private var exchange: SkydiveSignaling? = null
     @Volatile private var closed = false
@@ -210,12 +209,7 @@ internal class SkydivePeer(private val owner: SkydiveForeground, private val tas
         scope.launch {
             try {
                 if (closed) return@launch
-                val capturer = ScreenCapturerAndroid(permission, object : MediaProjection.Callback() {
-                    override fun onStop() = finish(null)
-                    override fun onCapturedContentResize(width: Int, height: Int) {
-                        main.post { if (!closed) owner.observe() }
-                    }
-                })
+                val capturer = capturer { finish("Screen capture failed") }
                 val helper = SurfaceTextureHelper.create("Skydive-screen", egl!!.eglBaseContext)
                 texture = helper
                 val sink = video!!.capturerObserver
