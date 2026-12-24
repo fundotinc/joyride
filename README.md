@@ -23,9 +23,15 @@ On Samsung Galaxy, go to **Accessibility → Installed apps → Joyride Controls
 
 To launch from Quick Settings, open the **•••** menu, choose **Add to Quick Settings**, and confirm. Tap the Joyride tile to start a session. When it shows **Active**, tap it again to stop sharing.
 
+Touch and hold the Joyride icon on your home screen for **Start** and **Stop** shortcuts. **Stop** ends a session on any display.
+
+Other apps can start or stop a session by opening `inc.fun.joyride/.WidgetStart` or `inc.fun.joyride/.StopActivity`.
+
 To add a home screen widget, open the **•••** menu and choose [**Add Widget to Home**](docs/widget.png). Tap Joy in the widget to start a session. The widget stays empty until the session ends and Joy returns.
 
 During a session, Joyride shares your screen and microphone audio with OpenAI. Return to Joyride and tap **Stop** to end sharing. Sessions end automatically after 10 minutes.
+
+If you open Joyride on a connected or virtual display, the session shares and controls that display instead of the phone screen. Android’s sharing prompt doesn’t appear there because Joyride Controls takes screenshots of the display.
 
 Choose **••• → Mute microphone** in Joyride while connecting or during a call. Screen sharing and remote control continue. Choose **Unmute microphone** in the same menu to speak again.
 

@@ -12,7 +12,7 @@ import org.json.JSONObject
 
 /** A continued stroke keeps one Android pointer down across separate commands. Main thread only. */
 internal class SkydiveGesture(private val ax: SkydiveWindows, private val screen: Rect,
-    private val overlay: SkydiveOverlays, private val holdLimitMs: Long) {
+    private val overlay: SkydiveOverlays, private val holdLimitMs: Long, private val display: Int) {
     private val main = Handler(Looper.getMainLooper())
     private var held: Touch? = null
     private var lastId = 0L
@@ -110,7 +110,7 @@ internal class SkydiveGesture(private val ax: SkydiveWindows, private val screen
     }
 
     private fun dispatch(stroke: StrokeDescription, done: (Boolean) -> Unit) {
-        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+        val gesture = GestureDescription.Builder().setDisplayId(display).addStroke(stroke).build()
         val callback = object : AccessibilityService.GestureResultCallback() {
             override fun onCompleted(description: GestureDescription) = done(true)
             override fun onCancelled(description: GestureDescription) = done(false)

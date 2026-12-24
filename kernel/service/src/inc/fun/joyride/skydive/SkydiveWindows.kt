@@ -4,12 +4,15 @@ import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.InputMethod
 import android.app.KeyguardManager
 import android.content.Intent
+import android.hardware.display.DisplayManager
 import android.os.PowerManager
 import android.text.InputType
+import android.view.Display
 import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.*
 import android.view.inputmethod.EditorInfo
+import inc.`fun`.joyride.AppsActivity
 import inc.`fun`.joyride.MainActivity
 import inc.`fun`.joyride.StartWidget
 
@@ -17,6 +20,8 @@ class SkydiveWindows : AccessibilityService() {
     companion object {
         var instance: SkydiveWindows? = null
             private set
+        // Hidden in the SDK, but Display.getFlags() reports it.
+        private const val FLAG_ALWAYS_UNLOCKED = 1 shl 9
     }
     override fun onServiceConnected() {
         instance = this
@@ -69,7 +74,7 @@ class SkydiveWindows : AccessibilityService() {
         override fun onStartInput(attribute: EditorInfo, restarting: Boolean) {
             super.onStartInput(attribute, restarting)
             val active = SkydiveForeground.active ?: return
-            val window = windows.firstOrNull { it.isFocused }
+            val window = windowsOn(active.display).firstOrNull { it.isFocused }
             binding = if (window != null && window.isActive && attribute.packageName != null)
                 Binding(window.id, attribute.packageName) else null
             active.observe()
@@ -83,12 +88,37 @@ class SkydiveWindows : AccessibilityService() {
 
     data class Target(val id: Int, val app: String, val keyboard: Int?, val editor: AccessibilityNodeInfo?,
                       val input: Binding? = null)
-    fun target(): Target? {
-        if (instance !== this || getSystemService(KeyguardManager::class.java)!!.isKeyguardLocked ||
-            !getSystemService(PowerManager::class.java)!!.isInteractive) return null
-        val all = windows
-        val focused = all.firstOrNull { it.isFocused } ?: return null
-        if (focused.displayId != 0) return null
+
+    private fun windowsOn(display: Int): List<AccessibilityWindowInfo> =
+        if (display == Display.DEFAULT_DISPLAY) windows else windowsOnAllDisplays[display].orEmpty()
+
+    /** Trusted virtual displays can stay usable while the phone itself is locked or asleep. */
+    internal fun staysUnlocked(display: Int): Boolean {
+        if (display == Display.DEFAULT_DISPLAY) return false
+        val shared = getSystemService(DisplayManager::class.java)!!.getDisplay(display) ?: return false
+        return shared.flags and FLAG_ALWAYS_UNLOCKED != 0 && shared.state != Display.STATE_OFF
+    }
+
+    internal fun isUsable(display: Int) = staysUnlocked(display) ||
+        (!getSystemService(KeyguardManager::class.java)!!.isKeyguardLocked &&
+            getSystemService(PowerManager::class.java)!!.isInteractive)
+
+    internal fun isEmpty(display: Int) =
+        windowsOn(display).none { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+
+    // Back goes to whichever display has focus, which may not be the shared one.
+    internal fun hasFocus(display: Int) = windowsOn(display).any { it.isFocused }
+
+    fun target(display: Int): Target? {
+        if (instance !== this || !isUsable(display)) return null
+        val all = windowsOn(display)
+        // Android reports focus only on the display used last. On another display,
+        // the top app stays the target while the user touches the phone.
+        val focused = all.firstOrNull { it.isFocused }
+            ?: all.takeIf { display != Display.DEFAULT_DISPLAY }
+                ?.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }?.maxByOrNull { it.layer }
+            ?: return null
+        if (focused.displayId != display) return null
         if (binding?.window != focused.id) binding = null
         val root = focused.root
         // A system window must identify itself through its tree, never a stale editor binding.
@@ -102,7 +132,7 @@ class SkydiveWindows : AccessibilityService() {
             bound
         } else null
         val pkg = root?.packageName?.toString() ?: input?.app ?: return null
-        if (pkg == packageName || !navigationAllowed(focused.type, pkg, root)) return null
+        if ((pkg == packageName && AppsActivity.resumedOn != display) || !navigationAllowed(focused.type, pkg, root)) return null
         val field = root?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
         if (field != null && (field.isPassword || SkydiveEditor.sensitive(field.inputType))) return null
         return Target(focused.id, pkg, all.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }?.id,
