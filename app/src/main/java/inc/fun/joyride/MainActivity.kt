@@ -505,7 +505,7 @@ class MainActivity : ComponentActivity() {
         refresh()
     }
 
-    // Only the private widget alias may request Start. Recents and ordinary launches just open the UI.
+    // Only the widget alias may request Start. It is exported so other apps can too. Recents and ordinary launches just open the UI.
     private fun isWidgetStart(source: Intent) = source.component?.className == "$packageName.WidgetStart" &&
         source.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0
 

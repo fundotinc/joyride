@@ -5,6 +5,7 @@
 - Start Joyride on a connected or virtual display, including one without system decorations, to share and control that display instead of the phone screen. Android’s sharing prompt can’t offer virtual displays, so Joyride Controls takes about three screenshots per second there.
 - Show an app list on those displays when there is no app to return to.
 - Keep sessions working on a virtual display that stays unlocked while the phone is locked.
+- Touch and hold the Joyride icon for **Start** and **Stop** shortcuts.
 
 ## 0.1.27
 

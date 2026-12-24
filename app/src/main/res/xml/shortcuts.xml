@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android reads the package literally, so debug and release each need this file. Keep both in step. -->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut android:shortcutId="start" android:icon="@drawable/shortcut_start"
+        android:shortcutShortLabel="@string/shortcut_start" android:shortcutLongLabel="@string/widget_name">
+        <intent android:action="android.intent.action.MAIN"
+            android:targetPackage="inc.fun.joyride" android:targetClass="inc.fun.joyride.WidgetStart"/>
+    </shortcut>
+    <shortcut android:shortcutId="stop" android:icon="@drawable/shortcut_stop"
+        android:shortcutShortLabel="@string/shortcut_stop" android:shortcutLongLabel="@string/stop_session">
+        <intent android:action="android.intent.action.MAIN"
+            android:targetPackage="inc.fun.joyride" android:targetClass="inc.fun.joyride.StopActivity"/>
+    </shortcut>
+</shortcuts>

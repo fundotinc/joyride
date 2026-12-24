@@ -12,6 +12,9 @@
     <string name="more_options">More options</string>
     <string name="replay_setup">Replay setup</string>
     <string name="sign_out">Sign out</string>
+    <string name="shortcut_start">Start</string>
+    <string name="shortcut_stop">Stop</string>
+    <string name="no_session">Joyride isn’t running.</string>
     <string name="widget_name">Start Joyride</string>
     <string name="widget_description">Start a voice session with Joy.</string>
     <string name="add_widget">Add Widget to Home</string>
