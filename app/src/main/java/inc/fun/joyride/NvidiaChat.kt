@@ -64,7 +64,7 @@ internal object NvidiaChat {
             return code to result.getJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content").takeIf { it.isNotBlank() }
         } finally { conn.disconnect() }
     }
-    fun settings(a: Activity) {
+    fun settings(a: Activity, onConnected: (() -> Unit)? = null) {
         val input = EditText(a).apply { hint = "NVIDIA API key"; inputType = 129; setSingleLine() }
         val status = TextView(a).apply { text = "Test the key before saving. Your key stays on this device." }
         val layout = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL; setPadding(32, 16, 32, 0); addView(input); addView(status) }
@@ -83,7 +83,7 @@ internal object NvidiaChat {
                         dialog.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled = true
                         val pair = result.getOrNull()
                         if (pair?.first in 200..299 && !pair?.second.isNullOrBlank()) {
-                            if (runCatching { save(a, token) }.isSuccess) { input.text.clear(); dialog.dismiss(); Toast.makeText(a, "NVIDIA connected", Toast.LENGTH_SHORT).show() }
+                            if (runCatching { save(a, token) }.isSuccess) { input.text.clear(); dialog.dismiss(); Toast.makeText(a, "NVIDIA connected", Toast.LENGTH_SHORT).show(); onConnected?.invoke() }
                             else status.text = "Could not securely save key."
                         } else status.text = when (pair?.first) { 401, 403 -> "Key not accepted or access denied."; 429 -> "Rate limit reached. Try again later."; else -> "Connection test failed. Check internet or model availability." }
                     }
@@ -93,7 +93,7 @@ internal object NvidiaChat {
         dialog.show()
     }
     fun open(a: Activity) {
-        val token = load(a) ?: return settings(a)
+        val token = load(a) ?: return settings(a) { open(a) }
         val history = JSONArray()
         val transcript = TextView(a).apply { text = "Text chat only — phone control is not enabled.\n\n"; setTextIsSelectable(true) }
         val scroll = ScrollView(a).apply { addView(transcript) }
