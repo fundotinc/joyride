@@ -44,6 +44,9 @@ class MainActivity : ComponentActivity() {
     private enum class Page { WELCOME, SIGN_IN, ACCESS, HOME }
     private val login by lazy { ChatLogin(applicationContext) }
     private val setup by lazy { getSharedPreferences("setup", MODE_PRIVATE) }
+    // An explicit local provider choice. Presence of a key alone never authorizes a
+    // mode switch, login, microphone start or a remote-control session.
+    private val nvidiaMode get() = setup.getString("provider", "chatgpt") == "nvidia"
     private val live get() = SkydiveForeground.active != null
     private val connected get() = SkydiveWindows.instance != null
     private val controls by lazy { ComponentName(this, SkydiveWindows::class.java) }
@@ -90,14 +93,15 @@ class MainActivity : ComponentActivity() {
         unwrapped = state?.getBoolean("unwrapped") == true
         awaitingLogin = state?.getBoolean("awaitingLogin") ?: signing
         accessStep = state?.getString("accessStep")?.let(AccessStep::valueOf) ?: AccessStep.INTRO
-        pendingStart = state?.getBoolean("pendingStart") == true
-        quickStart = state?.getBoolean("quickStart") == true
-        controlsWait.deadline = state?.getLong("controlsDeadline") ?: 0L
+        pendingStart = !nvidiaMode && state?.getBoolean("pendingStart") == true
+        quickStart = !nvidiaMode && state?.getBoolean("quickStart") == true
+        controlsWait.deadline = if (nvidiaMode) 0L else state?.getLong("controlsDeadline") ?: 0L
         accessDenied = state?.getBoolean("accessDenied") == true
         widgetStart = state?.getBoolean("widgetStart") ?: isWidgetStart(intent)
         val saved = state?.getString("page")?.let(Page::valueOf)
         show(when {
             live -> Page.HOME
+            nvidiaMode -> if (saved == Page.ACCESS) Page.ACCESS else Page.HOME
             saved != null -> saved
             !setup.getBoolean("welcomed", false) -> Page.WELCOME
             !login.signedIn -> Page.SIGN_IN
@@ -136,7 +140,7 @@ class MainActivity : ComponentActivity() {
             Page.SIGN_IN -> SetupView(this, false, ::goBack, ::signIn) {}
             Page.ACCESS -> SetupView(this, true, ::goBack, ::enableAccess, ::skip)
             Page.HOME -> HomeView(this, {
-                if (live) SkydiveForeground.active?.end() else startVoice()
+                if (live) SkydiveForeground.active?.end() else startSelectedProvider()
             }, ::options) { browse(Uri.parse("https://discord.gg/qYBbGmwBhr")) }
         }
         pages.addView(screen, MATCH_PARENT, MATCH_PARENT)
@@ -166,7 +170,7 @@ class MainActivity : ComponentActivity() {
                         accessStep = AccessStep.INTRO
                         show(Page.ACCESS, rebuild = true)
                     }
-                    AccessStep.INTRO -> if (pendingStart) skip() else show(Page.SIGN_IN)
+                    AccessStep.INTRO -> if (pendingStart || nvidiaMode) skip() else show(Page.SIGN_IN)
                 }
             }
             else -> Unit
@@ -174,6 +178,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun refresh() {
+        if (nvidiaMode && !live) {
+            refreshNvidiaHome()
+            return
+        }
         if (page == Page.HOME && denialPending && !live) {
             denialPending = false
             accessDenied = true
@@ -203,7 +211,7 @@ class MainActivity : ComponentActivity() {
                 else view.show(title,
                     signInError ?: getString(R.string.sharing_notice),
                     if (login.signedIn) "Continue" else "Sign in with ChatGPT")
-                if (!signing && !finishingLogin) view.showNvidiaOption { NvidiaChat.open(this) }
+                if (!signing && !finishingLogin) view.showNvidiaOption { chooseNvidiaProvider() }
             } else {
                 val title = "I can use any app you ask me to"
                 val controls = getString(R.string.controls_name)
@@ -244,6 +252,78 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun refreshNvidiaHome() {
+        // Local text/voice does not require Accessibility or ChatGPT authentication.
+        // The existing access tutorial remains available for the separate confirmed phone tasks.
+        pendingStart = false
+        controlsWait.deadline = 0L
+        main.removeCallbacks(reconnectTimeout)
+        if (page == Page.ACCESS) {
+            if (accessStep != AccessStep.INTRO && controlsEnabled) return finishSetup()
+            val view = current as? SetupView ?: return
+            val title = "Enable confirmed phone commands"
+            if (controlsEnabled) view.show(title, "Joyride Controls is enabled. Each NVIDIA phone action requires your confirmation.", "Continue")
+            else if (accessStep != AccessStep.INTRO)
+                view.showAccessHelp(accessStep == AccessStep.RETRY, ::openAppInfo, ::showAccessGuide, accessGuide)
+            else view.show(title,
+                "Optional: turn on Joyride Controls for confirmed phone actions. Text and local voice do not need this permission.",
+                "Enable app access", canSkip = true)
+            return
+        }
+        if (page != Page.HOME) return show(Page.HOME)
+        val view = current as? HomeView ?: return
+        val status = if (NvidiaCore.hasKey(this)) {
+            if (controlsEnabled) "NVIDIA NIM · Key saved. Confirm phone actions in Ask AI."
+            else "NVIDIA NIM · Key saved. Phone controls are off."
+        } else "NVIDIA NIM · Add your API key to start."
+        view.show(false, false, status, null)
+    }
+
+    private fun resetPendingProviderState() {
+        pendingStart = false
+        quickStart = false
+        widgetStart = false
+        awaitingLogin = false
+        accessDenied = false
+        accessStep = AccessStep.INTRO
+        denialPending = false
+        controlsWait.deadline = 0L
+        main.removeCallbacks(reconnectTimeout)
+        message = ""
+        offerWidget = false
+    }
+
+    private fun chooseNvidiaProvider() {
+        if (live || pendingStart || signing || finishingLogin || isFinishing || isDestroyed) return
+        val useNvidia = {
+            if (!live && !pendingStart && !signing && !finishingLogin && !isFinishing && !isDestroyed && NvidiaCore.hasKey(this)) {
+                resetPendingProviderState()
+                setup.edit().putString("provider", "nvidia").putBoolean("welcomed", true).apply()
+                show(Page.HOME, rebuild = true)
+            }
+        }
+        if (NvidiaCore.hasKey(this)) useNvidia()
+        else NvidiaChatUi.settings(this, onConnected = useNvidia) { refresh() }
+    }
+
+    private fun chooseChatGPTProvider() {
+        if (live || pendingStart || signing || finishingLogin || isFinishing || isDestroyed) return
+        NvidiaChatUi.close(this)
+        resetPendingProviderState()
+        setup.edit().putString("provider", "chatgpt").apply()
+        show(when {
+            !login.signedIn -> Page.SIGN_IN
+            !setup.getBoolean("finished", false) -> Page.ACCESS
+            else -> Page.HOME
+        }, rebuild = true)
+    }
+
+    private fun startSelectedProvider(quick: Boolean = false) {
+        if (!nvidiaMode) return startVoice(quick)
+        if (page != Page.HOME || live || pendingStart || signing || isFinishing || isDestroyed) return
+        if (!NvidiaChatUi.isOpen(this)) NvidiaChatUi.open(this) { if (!isDestroyed) refresh() }
+    }
+
     private fun browse(uri: Uri) {
         try {
             startActivity(Intent(Intent.ACTION_VIEW, uri))
@@ -269,6 +349,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun signIn() {
+        if (nvidiaMode) return
         val switching = page == Page.HOME
         if (!switching && login.signedIn) return show(Page.ACCESS)
         awaitingLogin = true
@@ -371,7 +452,7 @@ class MainActivity : ComponentActivity() {
         val resumeStart = pendingStart
         pendingStart = false
         show(Page.HOME)
-        if (resumeStart) startVoice(quick = quickStart)
+        if (resumeStart && !nvidiaMode) startVoice(quick = quickStart)
     }
 
     private fun addWidget() {
@@ -423,26 +504,40 @@ class MainActivity : ComponentActivity() {
     private fun options(anchor: View) {
         if (pendingStart || signing || popup != null) return
         val options = PopupMenu(this, anchor, Gravity.END, 0, R.style.InstantPopupMenu)
-        options.menu.add("NVIDIA NIM settings").setOnMenuItemClickListener {
-            NvidiaChat.settings(this)
-            true
-        }
-        options.menu.add("Ask AI (NVIDIA)").setOnMenuItemClickListener {
-            NvidiaChat.open(this)
-            true
-        }
         val session = SkydiveForeground.active
         if (session != null) {
-            val current = session.muted ?: return
-            options.menu.add(if (current) R.string.unmute_microphone else R.string.mute_microphone).setOnMenuItemClickListener {
+            val current = session.muted
+            if (current != null) options.menu.add(if (current) R.string.unmute_microphone else R.string.mute_microphone).setOnMenuItemClickListener {
                 session.setMicrophoneMuted(!current)
                 true
             }
+            options.menu.add("Stop ChatGPT session before switching provider").isEnabled = false
             options.setOnDismissListener { popup = null }
             popup = options
             return options.show()
         }
-        options.menu.add(R.string.session_limit).setOnMenuItemClickListener {
+        options.menu.add(if (nvidiaMode) "Provider: NVIDIA NIM" else "Provider: ChatGPT").isEnabled = false
+        options.menu.add(if (nvidiaMode) "Switch to ChatGPT" else "Switch to NVIDIA NIM").setOnMenuItemClickListener {
+            if (nvidiaMode) chooseChatGPTProvider() else chooseNvidiaProvider()
+            true
+        }
+        options.menu.add("NVIDIA NIM settings").setOnMenuItemClickListener {
+            NvidiaChatUi.settings(this, onClosed = { if (!isDestroyed) refresh() })
+            true
+        }
+        options.menu.add("Ask AI (NVIDIA)").setOnMenuItemClickListener {
+            NvidiaChatUi.open(this) { if (!isDestroyed) refresh() }
+            true
+        }
+        if (nvidiaMode) {
+            options.menu.add(if (controlsEnabled) "Manage phone controls" else "Enable phone controls").setOnMenuItemClickListener {
+                if (controlsEnabled) {
+                    try { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+                    catch (_: ActivityNotFoundException) { Toast.makeText(this, "Open Accessibility in Android Settings.", Toast.LENGTH_LONG).show() }
+                } else show(Page.ACCESS)
+                true
+            }
+        } else options.menu.add(R.string.session_limit).setOnMenuItemClickListener {
             chooseSessionLimit()
             true
         }
@@ -454,18 +549,18 @@ class MainActivity : ComponentActivity() {
             addTile()
             true
         }
-        if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) {
+        if (!nvidiaMode && applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) {
             options.menu.add(R.string.replay_setup).setOnMenuItemClickListener {
                 unwrapped = false
                 show(Page.WELCOME)
                 true
             }
         }
-        if (!accessDenied) options.menu.add(R.string.switch_account).setOnMenuItemClickListener {
+        if (!nvidiaMode && !accessDenied) options.menu.add(R.string.switch_account).setOnMenuItemClickListener {
             signIn()
             true
         }
-        options.menu.add(R.string.sign_out).setOnMenuItemClickListener {
+        if (!nvidiaMode) options.menu.add(R.string.sign_out).setOnMenuItemClickListener {
             accessDenied = false
             awaitingLogin = false
             login.signOut()
@@ -480,7 +575,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun startVoice(quick: Boolean = false) {
-        if (page != Page.HOME || accessDenied || signing || live || pendingStart) return
+        if (nvidiaMode || page != Page.HOME || accessDenied || signing || live || pendingStart) return
         quickStart = quick
         offerWidget = false
         message = ""
@@ -491,12 +586,14 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun requestVoicePermissions() {
+        if (nvidiaMode || !pendingStart) return
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), MICROPHONE)
         else share()
     }
 
     private fun share() {
+        if (nvidiaMode || !pendingStart || !login.signedIn) return
         val manager = getSystemService(MediaProjectionManager::class.java)!!
         val prompt = if (Build.VERSION.SDK_INT >= 34) {
             manager.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
@@ -508,7 +605,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onRequestPermissionsResult(code: Int, names: Array<String>, grants: IntArray) {
         super.onRequestPermissionsResult(code, names, grants)
-        if (code != MICROPHONE || !pendingStart) return
+        if (code != MICROPHONE || !pendingStart || nvidiaMode) return
         if (grants.firstOrNull() == PackageManager.PERMISSION_GRANTED) share()
         else {
             pendingStart = false
@@ -519,7 +616,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onActivityResult(code: Int, result: Int, data: Intent?) {
         super.onActivityResult(code, result, data)
-        if (code != SCREEN || !pendingStart) return
+        if (code != SCREEN || !pendingStart || nvidiaMode) return
         pendingStart = false
         if (result == RESULT_OK && data != null && login.signedIn && !live) {
             if (!connected) message = getString(R.string.controls_timeout)
@@ -550,7 +647,7 @@ class MainActivity : ComponentActivity() {
             widgetStart = false
             if (page == Page.HOME && !live && !pendingStart) {
                 dialog?.dismiss()
-                startVoice(quick = true)
+                startSelectedProvider(quick = true)
             }
         }
     }
@@ -564,6 +661,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        NvidiaChatUi.close(this)
         dialog?.dismiss()
         super.onDestroy()
     }

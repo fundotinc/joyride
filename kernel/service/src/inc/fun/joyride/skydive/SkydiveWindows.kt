@@ -11,6 +11,7 @@ import android.view.WindowManager
 import android.view.accessibility.*
 import android.view.inputmethod.EditorInfo
 import inc.`fun`.joyride.MainActivity
+import inc.`fun`.joyride.NvidiaFloatingShortcut
 import inc.`fun`.joyride.StartWidget
 
 class SkydiveWindows : AccessibilityService() {
@@ -20,11 +21,14 @@ class SkydiveWindows : AccessibilityService() {
     }
     override fun onServiceConnected() {
         instance = this
+        NvidiaFloatingShortcut.update(this)
         // Restore Joy if Android killed the previous process before the session could end.
         StartWidget.refresh(this)
         MainActivity.update()
     }
     override fun onUnbind(intent: Intent): Boolean {
+        NvidiaFloatingShortcut.remove(this)
+        NvidiaPhoneTask.clearBinding()
         dismissEndAlert()
         binding = null
         instance = null
@@ -32,8 +36,23 @@ class SkydiveWindows : AccessibilityService() {
         MainActivity.update()
         return super.onUnbind(intent)
     }
-    override fun onInterrupt() { SkydiveForeground.active?.end() }
+    override fun onInterrupt() { NvidiaFloatingShortcut.remove(this); NvidiaPhoneTask.clearBinding(); SkydiveForeground.active?.end() }
+    override fun onDestroy() {
+        NvidiaFloatingShortcut.remove(this)
+        dismissEndAlert()
+        binding = null
+        // Android may destroy a bound AccessibilityService without delivering onUnbind.
+        // Never clear a newer service instance or terminate its session.
+        if (instance === this) {
+            NvidiaPhoneTask.clearBinding()
+            instance = null
+            SkydiveForeground.active?.end()
+            MainActivity.update()
+        }
+        super.onDestroy()
+    }
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
+        NvidiaFloatingShortcut.update(this)
         val active = SkydiveForeground.active ?: return
         if (event.eventType == AccessibilityEvent.TYPE_TOUCH_INTERACTION_START) active.interruptInput()
         active.observe()

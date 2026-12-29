@@ -45,7 +45,8 @@ class SetupTest {
         assumeFalse(account.contains("session"))
         val saved = setup.all
         try {
-            setup.edit().putBoolean("welcomed", welcomed).putBoolean("finished", finished).commit()
+            setup.edit().putBoolean("welcomed", welcomed).putBoolean("finished", finished)
+                .putString("provider", "chatgpt").commit()
             if (signedIn) account.edit().putString("session", "test-only").commit()
             body()
         } finally {
@@ -55,6 +56,8 @@ class SetupTest {
                 editor.remove(key)
                 (saved[key] as? Boolean)?.let { editor.putBoolean(key, it) }
             }
+            editor.remove("provider")
+            (saved["provider"] as? String)?.let { editor.putString("provider", it) }
             editor.commit()
         }
     }
@@ -195,7 +198,8 @@ class SetupTest {
             scenario.awaitText("Sign in with ChatGPT")
             scenario.onActivity { a ->
                 val signIn = a.controls().filterIsInstance<SetupView>().single()
-                assertEquals(1, signIn.descendants().filterIsInstance<Button>().count { it.isShown })
+                assertEquals(setOf("Sign in with ChatGPT", "Continue with NVIDIA NIM"),
+                    signIn.descendants().filterIsInstance<Button>().filter { it.isShown }.map { it.text.toString() }.toSet())
                 a.controls().single { it.contentDescription == "Back" }.performClick()
                 assertTrue(a.button("Next").isShown)
             }
@@ -315,7 +319,8 @@ class SetupTest {
                 scenario.onActivity { a ->
                     val list = visibleList()
                     val labels = (0 until list.count).map { (list.getItemAtPosition(it) as MenuItem).title }
-                    assertEquals(listOf("Session limit", "Add Widget to Home", "Add to Quick Settings", "Replay setup",
+                    assertEquals(listOf("Provider: ChatGPT", "Switch to NVIDIA NIM", "NVIDIA NIM settings", "Ask AI (NVIDIA)",
+                        "Session limit", "Add Widget to Home", "Add to Quick Settings", "Replay setup",
                         "Switch account or workspace", "Sign out"), labels)
                     val anchor = a.controls().single { it.contentDescription == "More options" }
                     val buttonPosition = IntArray(2).also(anchor::getLocationOnScreen)

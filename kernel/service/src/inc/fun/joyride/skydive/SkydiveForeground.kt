@@ -11,6 +11,7 @@ import android.util.Log
 import android.view.WindowManager
 import android.widget.Toast
 import inc.`fun`.joyride.MainActivity
+import inc.`fun`.joyride.NvidiaFloatingShortcut
 import inc.`fun`.joyride.R
 import inc.`fun`.joyride.SessionLimit
 import inc.`fun`.joyride.StartWidget
@@ -60,6 +61,8 @@ class SkydiveForeground : android.app.Service() {
         val access = SkydiveWindows.instance
         if (access == null || task == null || projection == null) { stopSelf(); return START_NOT_STICKY }
         ax = access
+        NvidiaFloatingShortcut.remove(ax)
+        NvidiaPhoneTask.clearBinding()
         ax.dismissEndAlert()
         val manager = getSystemService(NotificationManager::class.java)!!
         manager.createNotificationChannel(NotificationChannel("session", getString(R.string.app_name), NotificationManager.IMPORTANCE_LOW))
