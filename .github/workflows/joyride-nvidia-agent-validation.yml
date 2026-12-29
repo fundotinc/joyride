@@ -99,10 +99,11 @@ jobs:
             mkdir -p native-ui-evidence
             adb install -r app/build/outputs/apk/debug/app-debug.apk
             adb install -t -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-            adb shell settings put global airplane_mode_on 1
-            adb shell am broadcast -a android.intent.action.AIRPLANE_MODE --ez state true
+            adb shell cmd connectivity airplane-mode enable
             adb shell svc wifi disable
             adb shell svc data disable
+            bash -euc 'test "$(adb shell settings get global airplane_mode_on | tr -d "\r")" = 1; test "$(adb shell settings get global wifi_on | tr -d "\r")" = 0'
+            adb shell cmd connectivity airplane-mode | tee native-ui-evidence/airplane-mode.txt
             adb shell am instrument -w -r -e nimEvidence true -e class inc.fun.joyride.NvidiaNativeUiTest,inc.fun.joyride.NvidiaReservationRuntimeTest inc.fun.joyride.debug.test/androidx.test.runner.AndroidJUnitRunner | tee native-ui-evidence/instrumentation.txt
             python3 -c 'import re,pathlib; t=pathlib.Path("native-ui-evidence/instrumentation.txt").read_text(); assert re.search(r"OK \(4 tests\)",t) and re.search(r"INSTRUMENTATION_CODE: -1\s*$",t) and len(re.findall(r"INSTRUMENTATION_STATUS_CODE: 0\s*$",t,re.M))==4 and "FAILURES!!!" not in t, "Expected four actual successful native UI/reservation tests"'
             bash -euc 'for page in settings chat phone-task; do adb exec-out run-as inc.fun.joyride.debug cat "cache/joyride-nim-previews/$page.png" > "native-ui-evidence/$page.png"; test -s "native-ui-evidence/$page.png"; done'
