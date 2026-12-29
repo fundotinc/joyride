@@ -367,6 +367,12 @@ internal class SetupView(
         action.alpha = if (busy) .6f else 1f
         later.visibility = if (canSkip) VISIBLE else GONE
     }
+
+    fun showNvidiaOption(open: () -> Unit) {
+        later.text = "Continue with NVIDIA NIM"
+        later.visibility = VISIBLE
+        later.setOnClickListener { open() }
+    }
 }
 
 /** Reuse the setup artwork and controls, with a small lock attached to Joy. */
