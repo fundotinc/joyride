@@ -65,38 +65,26 @@ internal object NvidiaChat {
         } finally { conn.disconnect() }
     }
     fun settings(a: Activity, onConnected: (() -> Unit)? = null) {
-        val input = EditText(a).apply { hint = "NVIDIA API key"; inputType = 129; setSingleLine() }
-        val status = TextView(a).apply { text = "Test the key before saving. Your key stays on this device." }
+        val input = EditText(a).apply {
+            hint = "NVIDIA API key"
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+            transformationMethod = android.text.method.PasswordTransformationMethod.getInstance()
+            setSingleLine()
+        }
+        val status = TextView(a).apply { text = "Your key is saved securely on this device. It will be checked when you send a message." }
         val layout = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL; setPadding(32, 16, 32, 0); addView(input); addView(status) }
         val dialog = AlertDialog.Builder(a).setTitle("NVIDIA NIM").setView(layout)
-            .setNegativeButton("Cancel", null).setPositiveButton("Test and save", null).create()
+            .setNegativeButton("Cancel", null).setPositiveButton("Save", null).create()
         dialog.setOnShowListener {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 val token = input.text.toString().trim()
                 if (token.isBlank()) { status.text = "Enter an API key."; return@setOnClickListener }
-                dialog.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled = false
-                status.text = "Testing connection…"
-                thread {
-                    val result = runCatching {
-                        val message = JSONArray().put(JSONObject().put("role", "user").put("content", "Reply OK"))
-                        var last: Pair<Int, String?> = 0 to null
-                        for (model in models.take(3)) {
-                            last = send(token, model, message)
-                            if (last.first in 200..299 && !last.second.isNullOrBlank()) break
-                            if (last.first == 401) break
-                        }
-                        last
-                    }
-                    a.runOnUiThread {
-                        if (a.isFinishing || a.isDestroyed || !dialog.isShowing) return@runOnUiThread
-                        dialog.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled = true
-                        val pair = result.getOrNull()
-                        if (pair?.first in 200..299 && !pair?.second.isNullOrBlank()) {
-                            if (runCatching { save(a, token) }.isSuccess) { input.text.clear(); dialog.dismiss(); Toast.makeText(a, "NVIDIA connected", Toast.LENGTH_SHORT).show(); onConnected?.invoke() }
-                            else status.text = "Could not securely save key."
-                        } else status.text = when (pair?.first) { 401, 403 -> "Key not accepted or access denied."; 429 -> "Rate limit reached. Try again later."; else -> "Connection test failed. Check internet or model availability." }
-                    }
-                }
+                if (runCatching { save(a, token) }.isSuccess) {
+                    input.text.clear()
+                    dialog.dismiss()
+                    Toast.makeText(a, "Key saved — not tested yet", Toast.LENGTH_SHORT).show()
+                    onConnected?.invoke()
+                } else status.text = "Could not securely save key."
             }
         }
         dialog.show()
