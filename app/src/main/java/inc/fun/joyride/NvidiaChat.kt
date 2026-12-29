@@ -38,14 +38,14 @@ internal object NvidiaChat {
             generateKey()
         }
     }
-    private fun save(c: Context, value: String) {
+    private fun save(c: Context, value: String, name: String = "key") {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, key())
         val bytes = cipher.iv + cipher.doFinal(value.toByteArray(Charsets.UTF_8))
-        check(prefs(c).edit().putString("key", Base64.encodeToString(bytes, Base64.NO_WRAP)).commit())
+        check(prefs(c).edit().putString(name, Base64.encodeToString(bytes, Base64.NO_WRAP)).commit())
     }
-    private fun load(c: Context): String? = runCatching {
-        val bytes = Base64.decode(prefs(c).getString("key", null) ?: return null, Base64.NO_WRAP)
+    private fun load(c: Context, name: String = "key"): String? = runCatching {
+        val bytes = Base64.decode(prefs(c).getString(name, null) ?: return null, Base64.NO_WRAP)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, bytes.copyOfRange(0, 12)))
         String(cipher.doFinal(bytes.copyOfRange(12, bytes.size)), Charsets.UTF_8)
@@ -77,9 +77,18 @@ internal object NvidiaChat {
                 dialog.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled = false
                 status.text = "Testing connection…"
                 thread {
-                    val result = runCatching { send(token, models[0], JSONArray().put(JSONObject().put("role", "user").put("content", "Reply OK"))) }
+                    val result = runCatching {
+                        val message = JSONArray().put(JSONObject().put("role", "user").put("content", "Reply OK"))
+                        var last: Pair<Int, String?> = 0 to null
+                        for (model in models.take(3)) {
+                            last = send(token, model, message)
+                            if (last.first in 200..299 && !last.second.isNullOrBlank()) break
+                            if (last.first == 401) break
+                        }
+                        last
+                    }
                     a.runOnUiThread {
-                        if (a.isFinishing || a.isDestroyed) return@runOnUiThread
+                        if (a.isFinishing || a.isDestroyed || !dialog.isShowing) return@runOnUiThread
                         dialog.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled = true
                         val pair = result.getOrNull()
                         if (pair?.first in 200..299 && !pair?.second.isNullOrBlank()) {
@@ -94,13 +103,21 @@ internal object NvidiaChat {
     }
     fun open(a: Activity) {
         val token = load(a) ?: return settings(a) { open(a) }
-        val history = JSONArray()
-        val transcript = TextView(a).apply { text = "Text chat only — phone control is not enabled.\n\n"; setTextIsSelectable(true) }
+        val history = runCatching { JSONArray(load(a, "chat_history") ?: "[]") }.getOrElse { JSONArray() }
+        val transcript = TextView(a).apply {
+            text = "Text chat only — phone control is not enabled. Chat is saved on this device.\n\n"
+            for (i in 0 until history.length()) {
+                val item = history.optJSONObject(i) ?: continue
+                append((if (item.optString("role") == "user") "You: " else "AI: ") + item.optString("content") + "\n\n")
+            }
+            setTextIsSelectable(true)
+        }
         val scroll = ScrollView(a).apply { addView(transcript) }
         val input = EditText(a).apply { hint = "Ask AI" }
         val sendButton = Button(a).apply { text = "Send" }
         val layout = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL; setPadding(24, 8, 24, 8); addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)); addView(input); addView(sendButton) }
-        val dialog = AlertDialog.Builder(a).setTitle("Ask AI · NVIDIA").setView(layout).setNegativeButton("Close", null).create()
+        val dialog = AlertDialog.Builder(a).setTitle("Ask AI · NVIDIA").setView(layout).setNegativeButton("Close", null)
+            .setNeutralButton("Clear chat") { _, _ -> prefs(a).edit().remove("chat_history").apply() }.create()
         sendButton.setOnClickListener {
             val text = input.text.toString().trim()
             if (text.isNotEmpty()) {
@@ -109,7 +126,7 @@ internal object NvidiaChat {
                 thread {
                     var answer: String? = null
                     var used = ""
-                    for (model in models) {
+                    for (model in models.take(4)) {
                         val result = runCatching { send(token, model, snapshot) }.getOrNull()
                         if (result?.first in 200..299 && !result?.second.isNullOrBlank()) { answer = result?.second; used = model; break }
                         if (result?.first == 401 || result?.first == 403) break
@@ -118,7 +135,7 @@ internal object NvidiaChat {
                     a.runOnUiThread {
                         if (!dialog.isShowing || a.isFinishing || a.isDestroyed) return@runOnUiThread
                         if (response == null) transcript.append("Could not get a response. Check connection, access and limits.\n\n")
-                        else { history.put(JSONObject().put("role", "user").put("content", text)); history.put(JSONObject().put("role", "assistant").put("content", response)); transcript.append("AI ($used): $response\n\n") }
+                        else { history.put(JSONObject().put("role", "user").put("content", text)); history.put(JSONObject().put("role", "assistant").put("content", response)); while (history.length() > 20) history.remove(0); runCatching { save(a, history.toString(), "chat_history") }; transcript.append("AI ($used): $response\n\n") }
                         sendButton.isEnabled = true; scroll.post { scroll.fullScroll(ScrollView.FOCUS_DOWN) }
                     }
                 }
