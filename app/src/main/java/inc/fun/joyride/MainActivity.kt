@@ -422,6 +422,14 @@ class MainActivity : ComponentActivity() {
     private fun options(anchor: View) {
         if (pendingStart || signing || popup != null) return
         val options = PopupMenu(this, anchor, Gravity.END, 0, R.style.InstantPopupMenu)
+        options.menu.add("NVIDIA NIM settings").setOnMenuItemClickListener {
+            NvidiaChat.settings(this)
+            true
+        }
+        options.menu.add("Ask AI (NVIDIA)").setOnMenuItemClickListener {
+            NvidiaChat.open(this)
+            true
+        }
         val session = SkydiveForeground.active
         if (session != null) {
             val current = session.muted ?: return
