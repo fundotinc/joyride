@@ -203,6 +203,7 @@ class MainActivity : ComponentActivity() {
                 else view.show(title,
                     signInError ?: getString(R.string.sharing_notice),
                     if (login.signedIn) "Continue" else "Sign in with ChatGPT")
+                if (!signing && !finishingLogin) view.showNvidiaOption { NvidiaChat.open(this) }
             } else {
                 val title = "I can use any app you ask me to"
                 val controls = getString(R.string.controls_name)
