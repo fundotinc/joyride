@@ -1,0 +1,79 @@
+name: Joyride Direct Save APK
+on:
+  push:
+    branches: [codex/joyride-direct-save-build]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
+      - name: Verify direct-save source and run existing kernel tests
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('app/src/main/java/inc/fun/joyride/NvidiaChat.kt')
+          src = p.read_text()
+          dialog = src.split('fun settings(a: Activity', 1)[1].split('fun open(a: Activity)', 1)[0]
+          assert 'PasswordTransformationMethod' in dialog
+          assert 'setPositiveButton("Save"' in dialog
+          assert 'save(a, token)' in dialog
+          assert 'onConnected?.invoke()' in dialog
+          assert 'send(token' not in dialog and 'Testing connection' not in dialog
+          assert 'AndroidKeyStore' in src and 'AES/GCM/NoPadding' in src
+          print('Direct secure save source contract passed')
+          PY
+          node --test tests/*.test.mjs | tee evidence/kernel-tests.txt
+      - name: Prepare compatible Android 36 test build
+        run: |
+          set -euo pipefail
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+          sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
+          # CI-only compatibility copy; preserve the actual application's Kotlin,
+          # assets, package identity, model logic and dependency versions.
+          sed -i 's/compileSdk = 37/compileSdk = 36/;s/targetSdk = 37/targetSdk = 36/' app/build.gradle.kts
+          sed -i 's/gradle:9\.4\.1/gradle:9.1.1/' build.gradle.kts
+          git diff -- app/build.gradle.kts build.gradle.kts > evidence/sdk36-build-compatibility.diff
+      - name: Compile actual app and build debug APK
+        run: gradle --no-daemon --console=plain --max-workers=2 -Pkotlin.compiler.execution.strategy=in-process :app:assembleDebug :app:testDebugUnitTest
+      - name: Verify APK identity, integrity and certificate
+        run: |
+          set -euo pipefail
+          apk=app/build/outputs/apk/debug/app-debug.apk
+          test -s "$apk"
+          unzip -tq "$apk"
+          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$apk" > evidence/apk-badging.txt
+          grep -F "package: name='inc.fun.joyride.debug'" evidence/apk-badging.txt
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs "$apk" | tee evidence/apk-signing.txt
+          sha256sum "$apk" > evidence/apk-sha256.txt
+          mkdir -p release
+          cp "$apk" release/Joyride_NVIDIA_Direct_Save_Debug.apk
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: joyride-direct-save-evidence
+          if-no-files-found: warn
+          path: |
+            evidence/
+            app/build/test-results/
+            app/build/reports/tests/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: joyride-direct-save-apk
+          if-no-files-found: error
+          path: release/Joyride_NVIDIA_Direct_Save_Debug.apk
